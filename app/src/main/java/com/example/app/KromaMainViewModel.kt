@@ -208,9 +208,15 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
         .map { list -> list.map { it.toDomain() } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val schedule: StateFlow<RotationSchedule?> = container.database.playlistDao().observeSchedule()
+    val homeSchedule: StateFlow<RotationSchedule?> = container.database.playlistDao().observeScheduleById(RotationScheduler.SLOT_HOME)
         .map { it?.toDomain() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val lockSchedule: StateFlow<RotationSchedule?> = container.database.playlistDao().observeScheduleById(RotationScheduler.SLOT_LOCK)
+        .map { it?.toDomain() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val schedule: StateFlow<RotationSchedule?> = homeSchedule
 
     val community = CommunityController(
         app = app,
@@ -830,47 +836,106 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
     fun prepareCollectionForRotation(
         collection: UserCollection,
         distinctHomeAndLock: Boolean? = null,
+        slotId: Int = RotationScheduler.SLOT_HOME,
     ) {
         viewModelScope.launch {
             val items = container.libraryRepository.observeCollectionMedia(collection.id).first()
             val playlistId = CollectionRotationPlanner.playlistIdFor(collection.id)
             val existingPlaylist = container.database.playlistDao().getById(playlistId)?.toDomain()
-            val existingSchedule = container.database.playlistDao().getSchedule()?.toDomain()
+            val now = System.currentTimeMillis()
+
+            if (distinctHomeAndLock == true) {
+                val existingHome = container.database.playlistDao().getScheduleById(RotationScheduler.SLOT_HOME)?.toDomain()
+                val existingLock = container.database.playlistDao().getScheduleById(RotationScheduler.SLOT_LOCK)?.toDomain()
+                val homePlan = CollectionRotationPlanner.buildPlan(
+                    collection = collection,
+                    items = items,
+                    existingPlaylist = existingPlaylist,
+                    existingSchedule = existingHome,
+                    defaultTarget = WallpaperTarget.HOME,
+                    defaultWifiOnly = settings.value.wifiOnlyDownloads,
+                    currentAmoledOnly = settings.value.rotationAmoledOnly,
+                    distinctHomeAndLock = false,
+                    nowMs = now,
+                )
+                val lockPlan = CollectionRotationPlanner.buildPlan(
+                    collection = collection,
+                    items = items,
+                    existingPlaylist = homePlan.playlist,
+                    existingSchedule = existingLock,
+                    defaultTarget = WallpaperTarget.LOCK,
+                    defaultWifiOnly = settings.value.wifiOnlyDownloads,
+                    currentAmoledOnly = settings.value.rotationAmoledOnly,
+                    distinctHomeAndLock = false,
+                    nowMs = now,
+                )
+                if (homePlan.shouldDisableAmoledOnly) {
+                    container.settingsRepository.setRotationAmoledOnly(false)
+                }
+                val nextHome = homePlan.schedule.copy(
+                    slotId = RotationScheduler.SLOT_HOME,
+                    target = WallpaperTarget.HOME,
+                    distinctHomeAndLock = false,
+                )
+                val nextLock = lockPlan.schedule.copy(
+                    slotId = RotationScheduler.SLOT_LOCK,
+                    target = WallpaperTarget.LOCK,
+                    distinctHomeAndLock = false,
+                )
+                container.database.playlistDao().upsert(homePlan.playlist.toEntity())
+                container.database.playlistDao().upsertSchedule(nextHome.toEntity(RotationScheduler.SLOT_HOME))
+                container.database.playlistDao().upsertSchedule(nextLock.toEntity(RotationScheduler.SLOT_LOCK))
+                if (nextHome.enabled && !nextHome.paused) {
+                    RotationScheduler.scheduleOrUpdate(getApplication(), nextHome, RotationScheduler.SLOT_HOME, nowMs = now)
+                }
+                if (nextLock.enabled && !nextLock.paused) {
+                    RotationScheduler.scheduleOrUpdate(getApplication(), nextLock, RotationScheduler.SLOT_LOCK, nowMs = now)
+                }
+                val note = buildString {
+                    append("Loaded \"${collection.name}\" into separate Home & Lock schedules")
+                    if (homePlan.playlist.itemIds.isEmpty()) {
+                        append(" (empty album — add images first).")
+                    } else {
+                        append(" (${homePlan.offlineReadyCount} ready offline")
+                        if (homePlan.onlineOnlyCount > 0) append(", ${homePlan.onlineOnlyCount} online-only")
+                        append("). Save each screen to start its own timer.")
+                    }
+                    if (homePlan.shouldDisableAmoledOnly) {
+                        append(" Turned off AMOLED-only filter to include all items.")
+                    }
+                }
+                toast(note)
+                return@launch
+            }
+
+            val existingSchedule = container.database.playlistDao().getScheduleById(slotId)?.toDomain()
+            val slotDefaultTarget = if (slotId == RotationScheduler.SLOT_LOCK) WallpaperTarget.LOCK else WallpaperTarget.HOME
             val plan = CollectionRotationPlanner.buildPlan(
                 collection = collection,
                 items = items,
                 existingPlaylist = existingPlaylist,
                 existingSchedule = existingSchedule,
-                defaultTarget = settings.value.preferredTarget,
+                defaultTarget = slotDefaultTarget,
                 defaultWifiOnly = settings.value.wifiOnlyDownloads,
                 currentAmoledOnly = settings.value.rotationAmoledOnly,
                 distinctHomeAndLock = distinctHomeAndLock,
+                nowMs = now,
             )
             if (plan.shouldDisableAmoledOnly) {
                 container.settingsRepository.setRotationAmoledOnly(false)
             }
             val computedSchedule = plan.schedule.copy(
-                nextApproximateRunAt = if (plan.schedule.enabled && !plan.schedule.paused) {
-                    RotationLogic.calculateNextRunAt(
-                        nowMs = System.currentTimeMillis(),
-                        interval = plan.schedule.interval,
-                        windowStartHour = plan.schedule.scheduleWindowStartHour,
-                        windowEndHour = plan.schedule.scheduleWindowEndHour,
-                    )
-                } else {
-                    null
-                },
+                slotId = slotId,
+                target = if (distinctHomeAndLock == true) WallpaperTarget.BOTH else slotDefaultTarget,
             )
             container.database.playlistDao().upsert(plan.playlist.toEntity())
-            container.database.playlistDao().upsertSchedule(computedSchedule.toEntity())
-            if (computedSchedule.enabled) {
-                RotationScheduler.scheduleOrUpdate(getApplication(), computedSchedule)
+            container.database.playlistDao().upsertSchedule(computedSchedule.toEntity(slotId))
+            if (computedSchedule.enabled && !computedSchedule.paused) {
+                RotationScheduler.scheduleOrUpdate(getApplication(), computedSchedule, slotId = slotId, nowMs = now)
             }
+            val screenLabel = if (slotId == RotationScheduler.SLOT_LOCK) "Lock screen" else "Home screen"
             val note = buildString {
-                append("Loaded \"${collection.name}\"")
-                if (computedSchedule.distinctHomeAndLock) {
-                    append(" (Home ≠ Lock)")
-                }
+                append("Loaded \"${collection.name}\" for $screenLabel")
                 if (plan.playlist.itemIds.isEmpty()) {
                     append(" (empty album — add images first).")
                 } else {
@@ -942,25 +1007,33 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
     fun deletePlaylist(playlistId: String) {
         viewModelScope.launch {
             container.database.playlistDao().deleteById(playlistId)
-            val currentSchedule = schedule.value
-            if (currentSchedule?.playlistId == playlistId) {
-                val fallback = playlists.value.firstOrNull { it.id != playlistId }
-                val updated = if (fallback != null) {
-                    currentSchedule.copy(playlistId = fallback.id)
-                } else {
-                    currentSchedule.copy(enabled = false, paused = false, nextApproximateRunAt = null)
+            val fallback = playlists.value.firstOrNull { it.id != playlistId }
+            listOf(RotationScheduler.SLOT_HOME to homeSchedule.value, RotationScheduler.SLOT_LOCK to lockSchedule.value)
+                .forEach { (slotId, currentSchedule) ->
+                    if (currentSchedule?.playlistId == playlistId) {
+                        val updated = if (fallback != null) {
+                            currentSchedule.copy(playlistId = fallback.id, slotId = slotId)
+                        } else {
+                            currentSchedule.copy(enabled = false, paused = false, nextApproximateRunAt = null, slotId = slotId)
+                        }
+                        container.database.playlistDao().upsertSchedule(updated.toEntity(slotId))
+                        RotationScheduler.scheduleOrUpdate(getApplication(), updated, slotId = slotId)
+                    }
                 }
-                container.database.playlistDao().upsertSchedule(updated.toEntity())
-                RotationScheduler.scheduleOrUpdate(getApplication(), updated)
-            }
             toast("Playlist deleted.")
         }
     }
 
-    fun savePlaylistAndSchedule(playlist: RotationPlaylist, schedule: RotationSchedule) {
+    fun savePlaylistAndSchedule(
+        playlist: RotationPlaylist,
+        schedule: RotationSchedule,
+        slotId: Int = schedule.slotId,
+    ) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             val computedSchedule = schedule.copy(
+                slotId = slotId,
+                configuredAt = if (schedule.enabled) now else schedule.configuredAt,
                 nextApproximateRunAt = if (schedule.enabled && !schedule.paused) {
                     RotationLogic.calculateNextRunAt(
                         nowMs = now,
@@ -973,14 +1046,14 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
                 },
             )
             container.database.playlistDao().upsert(playlist.toEntity())
-            container.database.playlistDao().upsertSchedule(computedSchedule.toEntity())
-            RotationScheduler.scheduleOrUpdate(getApplication(), computedSchedule)
+            container.database.playlistDao().upsertSchedule(computedSchedule.toEntity(slotId))
+            RotationScheduler.scheduleOrUpdate(getApplication(), computedSchedule, slotId = slotId, nowMs = now)
+            val screenLabel = if (slotId == RotationScheduler.SLOT_LOCK) "Lock screen" else "Home screen"
             toast(
                 if (computedSchedule.enabled) {
-                    val modeLabel = if (settings.value.rotationAmoledOnly) "AMOLED " else ""
-                    "${modeLabel}auto-rotation scheduled (${computedSchedule.interval.label}, approx.)."
+                    "$screenLabel auto-rotation scheduled (${computedSchedule.interval.label}, counting from now)."
                 } else {
-                    "Auto-rotation disabled."
+                    "$screenLabel auto-rotation disabled."
                 },
             )
         }
@@ -1027,27 +1100,37 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
         savePlaylistAndSchedule(playlist, nextSchedule)
     }
 
-    fun toggleRotationPause() {
-        val current = schedule.value ?: return
+    fun toggleRotationPause(slotId: Int = RotationScheduler.SLOT_HOME) {
+        val current = (if (slotId == RotationScheduler.SLOT_LOCK) lockSchedule.value else homeSchedule.value) ?: return
+        val now = System.currentTimeMillis()
+        val resuming = current.paused
         val next = current.copy(
-            paused = !current.paused,
-            nextApproximateRunAt = if (!current.paused) null else RotationLogic.calculateNextRunAt(
-                nowMs = System.currentTimeMillis(),
+            slotId = slotId,
+            paused = !resuming,
+            configuredAt = if (resuming) now else current.configuredAt,
+            nextApproximateRunAt = if (!resuming) null else RotationLogic.calculateNextRunAt(
+                nowMs = now,
                 interval = current.interval,
                 windowStartHour = current.scheduleWindowStartHour,
                 windowEndHour = current.scheduleWindowEndHour,
             ),
         )
+        val screenLabel = if (slotId == RotationScheduler.SLOT_LOCK) "Lock screen" else "Home screen"
         viewModelScope.launch {
-            container.database.playlistDao().upsertSchedule(next.toEntity())
-            RotationScheduler.scheduleOrUpdate(getApplication(), next)
-            toast(if (next.paused) "Auto-rotation paused." else "Auto-rotation resumed.")
+            container.database.playlistDao().upsertSchedule(next.toEntity(slotId))
+            RotationScheduler.scheduleOrUpdate(getApplication(), next, slotId = slotId, nowMs = now)
+            toast(if (next.paused) "$screenLabel auto-rotation paused." else "$screenLabel auto-rotation resumed.")
         }
     }
 
-    fun advanceRotationNow() {
+    fun advanceRotationNow(slotId: Int = RotationScheduler.SLOT_HOME) {
         viewModelScope.launch {
-            val executor = WallpaperRotationWorker.createExecutor(getApplication(), useDefaultScheduleIfMissing = true)
+            val executor = WallpaperRotationWorker.createExecutor(
+                getApplication(),
+                useDefaultScheduleIfMissing = true,
+                slotId = slotId,
+            )
+            val screenLabel = if (slotId == RotationScheduler.SLOT_LOCK) "Lock screen" else "Home screen"
             when (
                 val outcome = executor.execute(
                     ignoreScheduleWindow = true,
@@ -1058,7 +1141,7 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
             ) {
                 is RotationExecutionOutcome.Applied -> {
                     refreshStorageStats()
-                    toast("Rotated to \"${outcome.title}\".")
+                    toast("$screenLabel rotated to \"${outcome.title}\".")
                 }
                 is RotationExecutionOutcome.Skipped -> toast(outcome.reason)
                 is RotationExecutionOutcome.RetryLater -> toast(outcome.reason)

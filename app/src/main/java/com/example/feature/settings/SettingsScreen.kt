@@ -44,7 +44,6 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -71,6 +70,8 @@ import com.example.domain.model.WallpaperTarget
 import com.example.domain.model.formatBytes
 import com.example.ui.components.KromaAmbientBackdrop
 import com.example.ui.components.KromaGlassCard
+import com.example.ui.components.ParallaxStrengthControlBlock
+import com.example.ui.components.rememberParallaxSensorType
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -113,7 +114,7 @@ fun SettingsScreen(
 
     KromaAmbientBackdrop(modifier = modifier) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().testTag("settings_list"),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -301,18 +302,30 @@ fun SettingsScreen(
 
             // Live & Parallax Controls
             item {
+                val sensorType = rememberParallaxSensorType()
                 SettingsCard("Live & Parallax Motion", Icons.Rounded.MotionPhotosOn) {
-                    SettingsSwitch("Enable parallax depth", "Gentle tilt/scroll effect on still live wallpapers", settings.parallaxEnabled) {
-                        onSetParallax(it, settings.parallaxIntensity, settings.parallaxBatterySaver)
-                    }
-                    SettingsSwitch("Battery-saving mode", "Disables accelerometer sensor when active", settings.parallaxBatterySaver) {
-                        onSetParallax(settings.parallaxEnabled, settings.parallaxIntensity, it)
-                    }
-                    Text("Parallax intensity: ${(settings.parallaxIntensity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-                    Slider(
-                        value = settings.parallaxIntensity,
-                        onValueChange = { onSetParallax(settings.parallaxEnabled, it, settings.parallaxBatterySaver) },
-                        valueRange = 0f..1f,
+                    SettingsSwitch(
+                        title = "Enable parallax depth",
+                        subtitle = "Gyroscope-driven tilt & scroll effect on still live wallpapers",
+                        checked = settings.parallaxEnabled,
+                        onChange = { onSetParallax(it, settings.parallaxIntensity, settings.parallaxBatterySaver) },
+                        testTag = "parallax_enable_switch",
+                    )
+                    SettingsSwitch(
+                        title = "Battery-saving mode",
+                        subtitle = "Pauses gyroscope sensor tracking when active",
+                        checked = settings.parallaxBatterySaver,
+                        onChange = { onSetParallax(settings.parallaxEnabled, settings.parallaxIntensity, it) },
+                        testTag = "parallax_battery_saver_switch",
+                    )
+                    ParallaxStrengthControlBlock(
+                        intensity = settings.parallaxIntensity,
+                        enabled = settings.parallaxEnabled,
+                        batterySaver = settings.parallaxBatterySaver,
+                        sensorType = sensorType,
+                        onIntensityChange = { next ->
+                            onSetParallax(settings.parallaxEnabled, next, settings.parallaxBatterySaver)
+                        },
                     )
                 }
             }
@@ -438,9 +451,20 @@ private fun SettingsPillChip(
 }
 
 @Composable
-private fun SettingsSwitch(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun SettingsSwitch(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+    testTag: String? = null,
+) {
+    val rowModifier = Modifier
+        .fillMaxWidth()
+        .clickable { onChange(!checked) }
+        .padding(vertical = 2.dp)
+        .let { if (testTag != null) it.testTag(testTag) else it }
     Row(
-        modifier = Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 2.dp),
+        modifier = rowModifier,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {

@@ -113,7 +113,9 @@ private fun KromaRootApp(
     val recentlyViewed by viewModel.recentlyViewed.collectAsStateWithLifecycle()
     val recentlyApplied by viewModel.recentlyApplied.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
-    val schedule by viewModel.schedule.collectAsStateWithLifecycle()
+    val homeSchedule by viewModel.homeSchedule.collectAsStateWithLifecycle()
+    val lockSchedule by viewModel.lockSchedule.collectAsStateWithLifecycle()
+    val schedule = homeSchedule
     val blockedUsers by viewModel.blockedUsers.collectAsStateWithLifecycle()
     val reports by viewModel.reports.collectAsStateWithLifecycle()
     val communityUi by viewModel.community.ui.collectAsStateWithLifecycle()
@@ -249,18 +251,23 @@ private fun KromaRootApp(
         AutoRotationScreen(
             localItems = localRotationPool,
             playlists = playlists,
-            schedule = schedule,
+            schedule = homeSchedule,
+            lockSchedule = lockSchedule,
             amoledOnly = settings.rotationAmoledOnly,
             autoFetchAmoled = settings.rotationAutoFetchAmoled,
             onSetAmoledOnly = viewModel::setRotationAmoledOnly,
             onSetAutoFetchAmoled = viewModel::setRotationAutoFetchAmoled,
             onSave = viewModel::savePlaylistAndSchedule,
+            onSaveSlot = { slotId, pl, sch -> viewModel.savePlaylistAndSchedule(pl, sch, slotId) },
             onDeletePlaylist = viewModel::deletePlaylist,
-            onAdvanceNow = viewModel::advanceRotationNow,
-            onTogglePause = viewModel::toggleRotationPause,
+            onAdvanceNow = { viewModel.advanceRotationNow() },
+            onAdvanceSlotNow = { slotId -> viewModel.advanceRotationNow(slotId) },
+            onTogglePause = { viewModel.toggleRotationPause() },
+            onToggleSlotPause = { slotId -> viewModel.toggleRotationPause(slotId) },
             onBack = { showAutoRotation = false },
             collections = collections,
-            onUseCollectionForRotation = viewModel::prepareCollectionForRotation,
+            onUseCollectionForRotation = { col -> viewModel.prepareCollectionForRotation(col) },
+            onUseCollectionForSlot = { col, slotId -> viewModel.prepareCollectionForRotation(col, slotId = slotId) },
             onDownloadCollectionOffline = viewModel::downloadCollectionForOffline,
         )
         return
@@ -388,11 +395,13 @@ private fun KromaRootApp(
                             localMedia = localMedia,
                             parallaxIntensity = settings.parallaxIntensity,
                             parallaxBatterySaver = settings.parallaxBatterySaver,
+                            parallaxEnabled = settings.parallaxEnabled,
                             isCommunityEnabled = viewModel.isCommunityUploadsEnabled,
                             onImportUris = viewModel::importLocalUris,
                             onOpenEditor = { item -> viewModel.openEditorForWallpaper(item.toWallpaper()) },
                             onOpenCommunityUpload = { showCommunity = true },
                             onApplyParallax = viewModel::prepareLiveWallpaper,
+                            onSetParallax = viewModel::setParallax,
                         )
                         3 -> LibraryScreen(
                             favorites = favorites,

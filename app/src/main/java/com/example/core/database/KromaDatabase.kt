@@ -21,7 +21,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         BlockedUserEntity::class,
         ReportEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class KromaDatabase : RoomDatabase() {
@@ -46,13 +46,19 @@ abstract class KromaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE rotation_schedule ADD COLUMN configuredAt INTEGER")
+            }
+        }
+
         fun getInstance(context: Context): KromaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     KromaDatabase::class.java,
                     "kroma_local.db",
-                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
             }
         }
     }

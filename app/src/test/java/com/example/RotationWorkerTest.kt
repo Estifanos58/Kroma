@@ -590,6 +590,105 @@ class RotationWorkerTest {
         assertEquals(expected22, nextFromNoon)
     }
 
+    @Test
+    fun `buildPeriodicRequest sets independent initial delays and slot metadata for Home and Lock`() {
+        val homeSetAt = noonMs
+        val lockSetAt = noonMs + 10 * 60_000L
+        val homeSchedule = sampleSchedule(
+            interval = RotationInterval.ONE_HOUR,
+            target = WallpaperTarget.HOME,
+        ).copy(
+            slotId = RotationScheduler.SLOT_HOME,
+            configuredAt = homeSetAt,
+            nextApproximateRunAt = homeSetAt + 60 * 60_000L,
+        )
+        val lockSchedule = sampleSchedule(
+            interval = RotationInterval.THREE_HOURS,
+            target = WallpaperTarget.LOCK,
+        ).copy(
+            slotId = RotationScheduler.SLOT_LOCK,
+            configuredAt = lockSetAt,
+            nextApproximateRunAt = lockSetAt + 180 * 60_000L,
+        )
+
+        val homeDelay = RotationScheduler.computeInitialDelayMs(homeSchedule, nowMs = noonMs + 15 * 60_000L)
+        val lockDelay = RotationScheduler.computeInitialDelayMs(lockSchedule, nowMs = noonMs + 15 * 60_000L)
+        assertEquals(45 * 60_000L, homeDelay)
+        assertEquals(175 * 60_000L, lockDelay)
+
+        val homeReq = RotationScheduler.buildPeriodicRequest(homeSchedule, nowMs = noonMs + 15 * 60_000L)
+        val lockReq = RotationScheduler.buildPeriodicRequest(lockSchedule, nowMs = noonMs + 15 * 60_000L)
+
+        assertEquals(RotationScheduler.SLOT_HOME, homeReq.workSpec.input.getInt(RotationScheduler.KEY_SLOT_ID, -1))
+        assertEquals(RotationScheduler.SLOT_LOCK, lockReq.workSpec.input.getInt(RotationScheduler.KEY_SLOT_ID, -1))
+        assertTrue(homeReq.tags.contains("slot_home"))
+        assertTrue(lockReq.tags.contains("slot_lock"))
+        assertEquals(45 * 60_000L, homeReq.workSpec.initialDelay)
+        assertEquals(175 * 60_000L, lockReq.workSpec.initialDelay)
+        assertEquals(60 * 60_000L, homeReq.workSpec.intervalDuration)
+        assertEquals(180 * 60_000L, lockReq.workSpec.intervalDuration)
+        assertEquals(RotationScheduler.UNIQUE_WORK_HOME, RotationScheduler.uniqueWorkNameForSlot(RotationScheduler.SLOT_HOME))
+        assertEquals(RotationScheduler.UNIQUE_WORK_LOCK, RotationScheduler.uniqueWorkNameForSlot(RotationScheduler.SLOT_LOCK))
+    }
+
+    @Test
+    fun `executor avoids other screen current image when pool has 2+ items and falls back on 1 item`() = runTest {
+        val twoPlaylist = RotationPlaylist("col_shared", "Shared", false, listOf("a", "b"), emptySet(), 1L)
+        val twoImages = listOf(
+            sampleWallpaper("a", "Alpha", path = "/tmp/a.jpg"),
+            sampleWallpaper("b", "Beta", path = "/tmp/b.jpg"),
+        )
+        var lockSchedule: RotationSchedule? = sampleSchedule(target = WallpaperTarget.LOCK).copy(
+            slotId = RotationScheduler.SLOT_LOCK,
+            playlistId = "col_shared",
+        )
+        val lockExecutor = RotationExecutor(
+            RotationDependencies(
+                loadSchedule = { lockSchedule },
+                saveSchedule = { lockSchedule = it },
+                loadSettings = { AppSettings(rotationAmoledOnly = false, rotationAutoFetchAmoled = false) },
+                loadPlaylist = { twoPlaylist },
+                loadLocalImages = { twoImages },
+                fileExists = { true },
+                isNetworkAllowed = { false },
+                fetchAndDownloadAmoled = { null },
+                applyWallpaper = { _, target -> ApplyWallpaperResult.Success("ok", target) },
+                recordAppliedHistory = { _, _, _ -> },
+                notifyApplied = { _, _ -> },
+                refreshWidget = { _, _ -> },
+                nowMs = { noonMs },
+                timeZone = utc,
+                avoidOtherScreenId = { "a" },
+            ),
+        )
+        val lockOutcome = lockExecutor.execute() as RotationExecutionOutcome.Applied
+        assertEquals("b", lockOutcome.wallpaperId)
+        assertEquals(WallpaperTarget.LOCK, lockOutcome.appliedTarget)
+
+        val singlePlaylist = RotationPlaylist("col_one", "Single", false, listOf("a"), emptySet(), 1L)
+        val singleExecutor = RotationExecutor(
+            RotationDependencies(
+                loadSchedule = { lockSchedule?.copy(playlistId = "col_one") },
+                saveSchedule = { lockSchedule = it },
+                loadSettings = { AppSettings(rotationAmoledOnly = false, rotationAutoFetchAmoled = false) },
+                loadPlaylist = { singlePlaylist },
+                loadLocalImages = { listOf(sampleWallpaper("a", "Alpha", path = "/tmp/a.jpg")) },
+                fileExists = { true },
+                isNetworkAllowed = { false },
+                fetchAndDownloadAmoled = { null },
+                applyWallpaper = { _, target -> ApplyWallpaperResult.Success("ok", target) },
+                recordAppliedHistory = { _, _, _ -> },
+                notifyApplied = { _, _ -> },
+                refreshWidget = { _, _ -> },
+                nowMs = { noonMs },
+                timeZone = utc,
+                avoidOtherScreenId = { "a" },
+            ),
+        )
+        val singleOutcome = singleExecutor.execute() as RotationExecutionOutcome.Applied
+        assertEquals("a", singleOutcome.wallpaperId)
+    }
+
     private fun sampleSchedule(
         enabled: Boolean = true,
         paused: Boolean = false,

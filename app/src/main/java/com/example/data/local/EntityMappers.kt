@@ -216,10 +216,12 @@ fun RotationScheduleEntity.toDomain(): RotationSchedule = RotationSchedule(
     distinctHomeAndLock = distinctHomeAndLock,
     lastHomeAppliedId = lastHomeAppliedId,
     lastLockAppliedId = lastLockAppliedId,
+    slotId = id,
+    configuredAt = configuredAt,
 )
 
-fun RotationSchedule.toEntity(): RotationScheduleEntity = RotationScheduleEntity(
-    id = 1,
+fun RotationSchedule.toEntity(slotIdOverride: Int = slotId): RotationScheduleEntity = RotationScheduleEntity(
+    id = slotIdOverride,
     playlistId = playlistId,
     enabled = enabled,
     paused = paused,
@@ -238,6 +240,7 @@ fun RotationSchedule.toEntity(): RotationScheduleEntity = RotationScheduleEntity
     distinctHomeAndLock = distinctHomeAndLock,
     lastHomeAppliedId = lastHomeAppliedId,
     lastLockAppliedId = lastLockAppliedId,
+    configuredAt = configuredAt,
 )
 
 fun ReportEntity.toDomain(): ReportEntry = ReportEntry(

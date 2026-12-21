@@ -99,6 +99,7 @@ class SettingsRepository(private val context: Context) {
             trimStartMs = prefs[Keys.LIVE_TRIM_START] ?: 0L,
             trimEndMs = prefs[Keys.LIVE_TRIM_END] ?: 0L,
             muted = prefs[Keys.LIVE_MUTED] ?: true,
+            parallaxEnabled = prefs[Keys.PARALLAX_ENABLED] ?: false,
             parallaxIntensity = prefs[Keys.PARALLAX_INTENSITY] ?: 0.35f,
             batterySaver = prefs[Keys.PARALLAX_BATTERY_SAVER] ?: true,
             title = prefs[Keys.LIVE_TITLE].orEmpty(),
@@ -143,7 +144,8 @@ class SettingsRepository(private val context: Context) {
         it[Keys.LIVE_TRIM_START] = config.trimStartMs
         it[Keys.LIVE_TRIM_END] = config.trimEndMs
         it[Keys.LIVE_MUTED] = config.muted
-        it[Keys.PARALLAX_INTENSITY] = config.parallaxIntensity
+        it[Keys.PARALLAX_ENABLED] = config.parallaxEnabled
+        it[Keys.PARALLAX_INTENSITY] = config.parallaxIntensity.coerceIn(0f, 1f)
         it[Keys.PARALLAX_BATTERY_SAVER] = config.batterySaver
         it[Keys.LIVE_TITLE] = config.title
     }

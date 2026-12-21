@@ -91,8 +91,12 @@ import com.example.platform.livewallpaper.KromaLiveWallpaperService
 import com.example.platform.media.ImageEditorRenderer
 import com.example.platform.wallpaper.WallpaperApplyManager
 import com.example.ui.components.KromaAmbientBackdrop
+import com.example.ui.components.KromaGlassCard
 import com.example.ui.components.KromaGlassIconButton
 import com.example.ui.components.KromaSectionHeader
+import com.example.ui.components.ParallaxDepthPreviewCard
+import com.example.ui.components.ParallaxStrengthControlBlock
+import com.example.ui.components.rememberParallaxSensorType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -107,9 +111,15 @@ fun StudioScreen(
     onOpenEditor: (LocalMedia) -> Unit,
     onOpenCommunityUpload: () -> Unit,
     onApplyParallax: (LiveWallpaperConfig) -> Unit,
+    parallaxEnabled: Boolean = false,
+    onSetParallax: (Boolean, Float, Boolean) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val sensorType = rememberParallaxSensorType()
+    val previewImage = remember(localMedia) {
+        localMedia.firstOrNull { it.mediaType == MediaType.IMAGE && it.managedFilePath != null }
+    }
     val mediaPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10),
         onResult = { uris -> if (uris.isNotEmpty()) onImportUris(uris) },
@@ -121,7 +131,7 @@ fun StudioScreen(
 
     KromaAmbientBackdrop(modifier = modifier) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().testTag("studio_list"),
             contentPadding = PaddingValues(top = 12.dp, bottom = 112.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -185,20 +195,21 @@ fun StudioScreen(
                         StudioTileCard(
                             icon = Icons.Rounded.Layers,
                             title = "Parallax Depth",
-                            subtitle = "Tilt/scroll live effect",
+                            subtitle = "Gyroscope ${(parallaxIntensity * 100).toInt()}%",
                             accentColor = MaterialTheme.colorScheme.secondary,
                             testTag = "studio_parallax_button",
                             onClick = {
-                                val img = localMedia.firstOrNull { it.mediaType == MediaType.IMAGE && it.managedFilePath != null }
-                                if (img?.managedFilePath != null) {
+                                if (previewImage?.managedFilePath != null) {
+                                    onSetParallax(true, parallaxIntensity, parallaxBatterySaver)
                                     onApplyParallax(
                                         LiveWallpaperConfig(
                                             mode = LiveWallpaperMode.PARALLAX_IMAGE,
-                                            mediaPath = img.managedFilePath,
-                                            posterPath = img.managedFilePath,
+                                            mediaPath = previewImage.managedFilePath,
+                                            posterPath = previewImage.managedFilePath,
+                                            parallaxEnabled = true,
                                             parallaxIntensity = parallaxIntensity,
                                             batterySaver = parallaxBatterySaver,
-                                            title = img.title,
+                                            title = previewImage.title,
                                         ),
                                     )
                                     runCatching {
@@ -224,6 +235,139 @@ fun StudioScreen(
                             testTag = "studio_community_upload_button",
                             onClick = onOpenCommunityUpload,
                             modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
+            // Gyroscope Parallax Depth Studio Card
+            item {
+                KromaGlassCard(
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .testTag("studio_parallax_card"),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Layers,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Live Parallax Sensitivity",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Tilt your phone or drag preview to feel depth",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = parallaxEnabled,
+                            onCheckedChange = { onSetParallax(it, parallaxIntensity, parallaxBatterySaver) },
+                            modifier = Modifier.testTag("parallax_enable_switch"),
+                        )
+                    }
+
+                    ParallaxDepthPreviewCard(
+                        previewImageFile = previewImage?.managedFilePath?.let { File(it) },
+                        intensity = parallaxIntensity,
+                        enabled = parallaxEnabled,
+                        batterySaver = parallaxBatterySaver,
+                        sensorType = sensorType,
+                    )
+
+                    ParallaxStrengthControlBlock(
+                        intensity = parallaxIntensity,
+                        enabled = parallaxEnabled,
+                        batterySaver = parallaxBatterySaver,
+                        sensorType = sensorType,
+                        onIntensityChange = { next ->
+                            onSetParallax(parallaxEnabled, next, parallaxBatterySaver)
+                        },
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSetParallax(parallaxEnabled, parallaxIntensity, !parallaxBatterySaver) }
+                            .padding(vertical = 2.dp)
+                            .testTag("parallax_battery_saver_switch"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("Battery-saving mode", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Pauses gyroscope sensor while active",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = parallaxBatterySaver,
+                            onCheckedChange = { onSetParallax(parallaxEnabled, parallaxIntensity, it) },
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            if (previewImage?.managedFilePath != null) {
+                                onSetParallax(true, parallaxIntensity, parallaxBatterySaver)
+                                onApplyParallax(
+                                    LiveWallpaperConfig(
+                                        mode = LiveWallpaperMode.PARALLAX_IMAGE,
+                                        mediaPath = previewImage.managedFilePath,
+                                        posterPath = previewImage.managedFilePath,
+                                        parallaxEnabled = true,
+                                        parallaxIntensity = parallaxIntensity,
+                                        batterySaver = parallaxBatterySaver,
+                                        title = previewImage.title,
+                                    ),
+                                )
+                                runCatching {
+                                    val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
+                                        putExtra(
+                                            WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                                            ComponentName(context, KromaLiveWallpaperService::class.java),
+                                        )
+                                    }
+                                    context.startActivity(intent)
+                                }
+                            } else {
+                                mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("studio_apply_parallax_button"),
+                    ) {
+                        Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (previewImage != null) {
+                                "Apply Parallax Live Wallpaper"
+                            } else {
+                                "Pick Image for Parallax Wallpaper"
+                            },
                         )
                     }
                 }

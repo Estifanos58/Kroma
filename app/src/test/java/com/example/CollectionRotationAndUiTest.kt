@@ -555,4 +555,181 @@ class CollectionRotationAndUiTest {
         sqlite.close()
         context.deleteDatabase(dbName)
     }
+
+    @Test
+    fun databaseMigration2To3_addsConfiguredAtColumn() {
+        val dbName = "kroma_mig23_test_${System.nanoTime()}.db"
+        val sqlite = context.openOrCreateDatabase(dbName, Context.MODE_PRIVATE, null)
+        sqlite.execSQL(
+            """
+            CREATE TABLE rotation_schedule (
+                id INTEGER NOT NULL PRIMARY KEY,
+                playlistId TEXT NOT NULL,
+                enabled INTEGER NOT NULL,
+                paused INTEGER NOT NULL,
+                target TEXT NOT NULL,
+                intervalName TEXT NOT NULL,
+                wifiOnlyDownloads INTEGER NOT NULL,
+                batterySavingOnly INTEGER NOT NULL,
+                chargingOnly INTEGER NOT NULL,
+                avoidRecentCount INTEGER NOT NULL,
+                recentAppliedIdsCsv TEXT NOT NULL,
+                lastAppliedId TEXT,
+                lastAppliedAt INTEGER,
+                nextApproximateRunAt INTEGER,
+                scheduleWindowStartHour INTEGER NOT NULL,
+                scheduleWindowEndHour INTEGER NOT NULL,
+                distinctHomeAndLock INTEGER NOT NULL DEFAULT 0,
+                lastHomeAppliedId TEXT,
+                lastLockAppliedId TEXT
+            )
+            """.trimIndent(),
+        )
+        sqlite.execSQL(
+            "INSERT INTO rotation_schedule VALUES (1, 'col_home', 1, 0, 'HOME', 'DAILY', 1, 1, 0, 3, 'a', 'a', 100, 200, 0, 24, 0, 'a', NULL)",
+        )
+        sqlite.execSQL(
+            "INSERT INTO rotation_schedule VALUES (2, 'col_lock', 1, 0, 'LOCK', 'ONE_HOUR', 1, 1, 0, 3, 'b', 'b', 300, 400, 0, 24, 0, NULL, 'b')",
+        )
+        val supportDb = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory()
+            .create(
+                androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                    .name(dbName)
+                    .callback(
+                        object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(3) {
+                            override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {}
+                            override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+                        },
+                    )
+                    .build(),
+            ).writableDatabase
+        KromaDatabase.MIGRATION_2_3.migrate(supportDb)
+        supportDb.query("SELECT id, playlistId, target, configuredAt FROM rotation_schedule ORDER BY id ASC").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(1, c.getInt(0))
+            assertEquals("col_home", c.getString(1))
+            assertEquals("HOME", c.getString(2))
+            assertTrue(c.isNull(3))
+
+            assertTrue(c.moveToNext())
+            assertEquals(2, c.getInt(0))
+            assertEquals("col_lock", c.getString(1))
+            assertEquals("LOCK", c.getString(2))
+            assertTrue(c.isNull(3))
+        }
+        supportDb.close()
+        sqlite.close()
+        context.deleteDatabase(dbName)
+    }
+
+    @Test
+    fun autoRotationScreen_switchesBetweenHomeAndLockSlotsWithIndependentIntervalsAndSetTimes() {
+        val homePl = RotationPlaylist("pl_home", "Home Mix", false, listOf("w1", "w2"), emptySet(), 1L)
+        val lockPl = RotationPlaylist("pl_lock", "Lock Mix", false, listOf("w3", "w4"), emptySet(), 2L)
+        val homeSch = RotationSchedule(
+            slotId = com.example.platform.scheduling.RotationScheduler.SLOT_HOME,
+            playlistId = "pl_home",
+            enabled = true,
+            paused = false,
+            target = WallpaperTarget.HOME,
+            interval = RotationInterval.DAILY,
+            wifiOnlyDownloads = true,
+            batterySavingOnly = true,
+            chargingOnly = false,
+            avoidRecentCount = 3,
+            recentAppliedIds = emptyList(),
+            lastAppliedId = null,
+            lastAppliedAt = null,
+            configuredAt = 1_766_000_000_000L,
+            nextApproximateRunAt = 1_766_086_400_000L,
+        )
+        val lockSch = RotationSchedule(
+            slotId = com.example.platform.scheduling.RotationScheduler.SLOT_LOCK,
+            playlistId = "pl_lock",
+            enabled = true,
+            paused = false,
+            target = WallpaperTarget.LOCK,
+            interval = RotationInterval.ONE_HOUR,
+            wifiOnlyDownloads = true,
+            batterySavingOnly = false,
+            chargingOnly = false,
+            avoidRecentCount = 2,
+            recentAppliedIds = emptyList(),
+            lastAppliedId = null,
+            lastAppliedAt = null,
+            configuredAt = 1_766_003_600_000L,
+            nextApproximateRunAt = 1_766_007_200_000L,
+        )
+        var savedSlotId: Int? = null
+        var savedPlaylistId: String? = null
+        var savedSchedule: RotationSchedule? = null
+        var rotatedSlotId: Int? = null
+
+        composeRule.setContent {
+            KromaTheme(themeMode = ThemeMode.AMOLED, dynamicColor = false) {
+                AutoRotationScreen(
+                    localItems = listOf(
+                        testWallpaper("w1", "One"),
+                        testWallpaper("w2", "Two"),
+                        testWallpaper("w3", "Three"),
+                        testWallpaper("w4", "Four"),
+                    ),
+                    playlists = listOf(homePl, lockPl),
+                    schedule = homeSch,
+                    lockSchedule = lockSch,
+                    amoledOnly = false,
+                    autoFetchAmoled = false,
+                    onSetAmoledOnly = {},
+                    onSetAutoFetchAmoled = {},
+                    onSave = { _, _ -> },
+                    onSaveSlot = { slotId, pl, sch ->
+                        savedSlotId = slotId
+                        savedPlaylistId = pl.id
+                        savedSchedule = sch
+                    },
+                    onDeletePlaylist = {},
+                    onAdvanceNow = {},
+                    onAdvanceSlotNow = { rotatedSlotId = it },
+                    onTogglePause = {},
+                    onToggleSlotPause = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        // Starts on Home Screen slot
+        composeRule.onNodeWithTag("rotation_slot_home").assertIsDisplayed()
+        composeRule.onNodeWithTag("rotation_slot_lock").assertIsDisplayed()
+        composeRule.onNodeWithTag("auto_rotation_screen")
+            .performScrollToNode(hasTestTag("auto_rotation_save_button"))
+        composeRule.onNodeWithText("Save Home Schedule").assertIsDisplayed()
+
+        // Switch to Lock Screen slot
+        composeRule.onNodeWithTag("auto_rotation_screen")
+            .performScrollToNode(hasTestTag("rotation_slot_lock"))
+        composeRule.onNodeWithTag("rotation_slot_lock").performClick()
+        composeRule.onNodeWithTag("auto_rotation_screen")
+            .performScrollToNode(hasTestTag("auto_rotation_counting_from"))
+        composeRule.onNodeWithTag("auto_rotation_counting_from").assertIsDisplayed()
+        composeRule.onNodeWithTag("auto_rotation_rotate_now_button").performClick()
+        assertEquals(com.example.platform.scheduling.RotationScheduler.SLOT_LOCK, rotatedSlotId)
+
+        // Change Lock interval to 3 hours and save ONLY Lock slot
+        composeRule.onNodeWithTag("auto_rotation_screen")
+            .performScrollToNode(hasTestTag("auto_rotation_interval_THREE_HOURS"))
+        composeRule.onNodeWithTag("auto_rotation_interval_THREE_HOURS").performClick()
+
+        composeRule.onNodeWithTag("auto_rotation_screen")
+            .performScrollToNode(hasTestTag("auto_rotation_save_button"))
+        composeRule.onNodeWithText("Save Lock Schedule").assertIsDisplayed()
+        composeRule.onNodeWithTag("auto_rotation_save_button").performClick()
+
+        assertEquals(com.example.platform.scheduling.RotationScheduler.SLOT_LOCK, savedSlotId)
+        assertEquals("pl_lock", savedPlaylistId)
+        assertEquals(WallpaperTarget.LOCK, savedSchedule?.target)
+        assertEquals(RotationInterval.THREE_HOURS, savedSchedule?.interval)
+        assertEquals(com.example.platform.scheduling.RotationScheduler.SLOT_LOCK, savedSchedule?.slotId)
+        assertTrue((savedSchedule?.configuredAt ?: 0L) > 0L)
+        assertTrue((savedSchedule?.nextApproximateRunAt ?: 0L) > (savedSchedule?.configuredAt ?: 0L))
+    }
 }

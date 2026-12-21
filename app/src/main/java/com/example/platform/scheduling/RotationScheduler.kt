@@ -73,6 +73,7 @@ data class RotationDependencies(
     val refreshWidget: (title: String, filePath: String) -> Unit,
     val nowMs: () -> Long = { System.currentTimeMillis() },
     val timeZone: TimeZone = TimeZone.getDefault(),
+    val avoidOtherScreenId: suspend () -> String? = { null },
 )
 
 /**
@@ -233,7 +234,19 @@ class RotationExecutor(private val deps: RotationDependencies) {
             }
         }
 
-        val nextId = RotationLogic.pickNextItemId(effectivePlaylist, schedule)
+        val otherScreenId = if (schedule.target != WallpaperTarget.BOTH) {
+            runCatching { deps.avoidOtherScreenId() }.getOrNull()
+        } else {
+            null
+        }
+        val singlePoolIds = if (otherScreenId != null && effectiveIds.size >= 2) {
+            effectiveIds.filter { it != otherScreenId }.ifEmpty { effectiveIds }
+        } else {
+            effectiveIds
+        }
+        val singlePoolPlaylist = effectivePlaylist.copy(itemIds = singlePoolIds)
+
+        val nextId = RotationLogic.pickNextItemId(singlePoolPlaylist, schedule)
             ?: return RotationExecutionOutcome.Skipped("Unable to choose next wallpaper.")
 
         val chosen = availableLocal.firstOrNull { it.id == nextId }
@@ -311,7 +324,8 @@ class WallpaperRotationWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val executor = createExecutor(applicationContext)
+        val slotId = inputData.getInt(RotationScheduler.KEY_SLOT_ID, RotationScheduler.SLOT_HOME)
+        val executor = createExecutor(applicationContext, slotId = slotId)
         val ignoreWindow = inputData.getBoolean(KEY_IGNORE_WINDOW, false)
         return when (executor.execute(ignoreScheduleWindow = ignoreWindow)) {
             is RotationExecutionOutcome.Applied,
@@ -330,6 +344,7 @@ class WallpaperRotationWorker(
         fun createExecutor(
             appContext: Context,
             useDefaultScheduleIfMissing: Boolean = false,
+            slotId: Int = RotationScheduler.SLOT_HOME,
         ): RotationExecutor {
             val db = KromaDatabase.getInstance(appContext)
             val playlistDao = db.playlistDao()
@@ -340,11 +355,13 @@ class WallpaperRotationWorker(
             val applyManager = WallpaperApplyManager(appContext)
             val notifications = KromaNotificationHelper(appContext)
             val appContainer = (appContext as? KromaApplication)?.container
+            val otherSlotId = if (slotId == RotationScheduler.SLOT_LOCK) RotationScheduler.SLOT_HOME else RotationScheduler.SLOT_LOCK
+            val defaultTarget = if (slotId == RotationScheduler.SLOT_LOCK) WallpaperTarget.LOCK else WallpaperTarget.HOME
 
             return RotationExecutor(
                 RotationDependencies(
                     loadSchedule = {
-                        val existing = playlistDao.getSchedule()?.toDomain()
+                        val existing = playlistDao.getScheduleById(slotId)?.toDomain()
                         if (existing != null) {
                             existing
                         } else if (useDefaultScheduleIfMissing) {
@@ -353,7 +370,7 @@ class WallpaperRotationWorker(
                                 playlistId = "default_amoled",
                                 enabled = false,
                                 paused = false,
-                                target = settings.preferredTarget,
+                                target = defaultTarget,
                                 interval = com.example.domain.model.RotationInterval.DAILY,
                                 wifiOnlyDownloads = settings.wifiOnlyDownloads,
                                 batterySavingOnly = true,
@@ -363,12 +380,14 @@ class WallpaperRotationWorker(
                                 lastAppliedId = null,
                                 lastAppliedAt = null,
                                 nextApproximateRunAt = null,
+                                slotId = slotId,
                             )
                         } else {
                             null
                         }
                     },
-                    saveSchedule = { playlistDao.upsertSchedule(it.toEntity()) },
+                    saveSchedule = { playlistDao.upsertSchedule(it.copy(slotId = slotId).toEntity(slotId)) },
+                    avoidOtherScreenId = { playlistDao.getScheduleById(otherSlotId)?.lastAppliedId },
                     loadSettings = { runCatching { settingsRepo.settingsFlow.first() }.getOrDefault(AppSettings()) },
                     loadPlaylist = { id -> playlistDao.getById(id)?.toDomain() },
                     loadLocalImages = {
@@ -437,11 +456,36 @@ class WallpaperRotationWorker(
 }
 
 object RotationScheduler {
+    const val SLOT_HOME = 1
+    const val SLOT_LOCK = 2
+    const val KEY_SLOT_ID = "rotation_slot_id"
+
     const val UNIQUE_WORK_NAME = "kroma_auto_rotation"
+    const val UNIQUE_WORK_HOME = "kroma_auto_rotation_home"
+    const val UNIQUE_WORK_LOCK = "kroma_auto_rotation_lock"
     const val UNIQUE_ONE_TIME_NAME = "kroma_auto_rotation_now"
     const val TAG_ROTATION = "kroma_wallpaper_rotation"
 
-    internal fun buildPeriodicRequest(schedule: RotationSchedule): PeriodicWorkRequest {
+    fun uniqueWorkNameForSlot(slotId: Int): String =
+        if (slotId == SLOT_LOCK) UNIQUE_WORK_LOCK else UNIQUE_WORK_HOME
+
+    internal fun computeInitialDelayMs(
+        schedule: RotationSchedule,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long {
+        val intervalMs = schedule.interval.minutes.coerceAtLeast(15L) * 60_000L
+        return when {
+            schedule.nextApproximateRunAt != null -> (schedule.nextApproximateRunAt - nowMs).coerceAtLeast(0L)
+            schedule.configuredAt != null -> ((schedule.configuredAt + intervalMs) - nowMs).coerceAtLeast(0L)
+            else -> 0L
+        }
+    }
+
+    internal fun buildPeriodicRequest(
+        schedule: RotationSchedule,
+        slotId: Int = schedule.slotId,
+        nowMs: Long = System.currentTimeMillis(),
+    ): PeriodicWorkRequest {
         val constraints = Constraints.Builder()
             .setRequiresBatteryNotLow(schedule.batterySavingOnly)
             .setRequiresCharging(schedule.chargingOnly)
@@ -449,49 +493,78 @@ object RotationScheduler {
             .build()
 
         val intervalMinutes = schedule.interval.minutes.coerceAtLeast(15L)
-        return PeriodicWorkRequestBuilder<WallpaperRotationWorker>(
+        val initialDelayMs = computeInitialDelayMs(schedule, nowMs)
+        val slotTag = if (slotId == SLOT_LOCK) "slot_lock" else "slot_home"
+        val builder = PeriodicWorkRequestBuilder<WallpaperRotationWorker>(
             intervalMinutes,
             TimeUnit.MINUTES,
         )
             .setConstraints(constraints)
+            .setInputData(androidx.work.workDataOf(KEY_SLOT_ID to slotId))
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15L, TimeUnit.MINUTES)
             .addTag(TAG_ROTATION)
+            .addTag(slotTag)
             .addTag("interval_${schedule.interval.name.lowercase()}")
-            .build()
+
+        if (initialDelayMs > 0L) {
+            builder.setInitialDelay(initialDelayMs, TimeUnit.MILLISECONDS)
+        }
+        return builder.build()
     }
 
-    fun scheduleOrUpdate(context: Context, schedule: RotationSchedule) {
+    fun scheduleOrUpdate(
+        context: Context,
+        schedule: RotationSchedule,
+        slotId: Int = schedule.slotId,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
         val wm = WorkManager.getInstance(context)
+        // Always retire the legacy combined worker so it never fights with independent Home/Lock timers.
+        wm.cancelUniqueWork(UNIQUE_WORK_NAME)
+        val workName = uniqueWorkNameForSlot(slotId)
         if (!schedule.enabled || schedule.paused) {
-            wm.cancelUniqueWork(UNIQUE_WORK_NAME)
+            wm.cancelUniqueWork(workName)
             return
         }
-        val request = buildPeriodicRequest(schedule)
+        val request = buildPeriodicRequest(schedule, slotId = slotId, nowMs = nowMs)
+        // CANCEL_AND_REENQUEUE resets this slot's initial delay so it counts strictly from its own set time.
         wm.enqueueUniquePeriodicWork(
-            UNIQUE_WORK_NAME,
-            ExistingPeriodicWorkPolicy.UPDATE,
+            workName,
+            ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE,
             request,
         )
     }
 
-    fun enqueueImmediateRun(context: Context, ignoreScheduleWindow: Boolean = true) {
+    fun enqueueImmediateRun(
+        context: Context,
+        ignoreScheduleWindow: Boolean = true,
+        slotId: Int = SLOT_HOME,
+    ) {
         val request = OneTimeWorkRequestBuilder<WallpaperRotationWorker>()
             .setInputData(
                 androidx.work.workDataOf(
                     WallpaperRotationWorker.KEY_IGNORE_WINDOW to ignoreScheduleWindow,
+                    KEY_SLOT_ID to slotId,
                 ),
             )
             .addTag(TAG_ROTATION)
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(
-            UNIQUE_ONE_TIME_NAME,
+            "${UNIQUE_ONE_TIME_NAME}_$slotId",
             ExistingWorkPolicy.REPLACE,
             request,
         )
     }
 
-    fun cancel(context: Context) {
-        WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_WORK_NAME)
+    fun cancel(context: Context, slotId: Int? = null) {
+        val wm = WorkManager.getInstance(context)
+        if (slotId == null) {
+            wm.cancelUniqueWork(UNIQUE_WORK_NAME)
+            wm.cancelUniqueWork(UNIQUE_WORK_HOME)
+            wm.cancelUniqueWork(UNIQUE_WORK_LOCK)
+        } else {
+            wm.cancelUniqueWork(uniqueWorkNameForSlot(slotId))
+        }
     }
 }
 
@@ -508,9 +581,15 @@ class ScheduleRestoreReceiver : BroadcastReceiver() {
                 try {
                     val db = KromaDatabase.getInstance(context.applicationContext)
                     kotlinx.coroutines.runBlocking {
-                        val schedule = db.playlistDao().getSchedule()?.toDomain()
-                        if (schedule != null && schedule.enabled && !schedule.paused) {
-                            RotationScheduler.scheduleOrUpdate(context.applicationContext, schedule)
+                        db.playlistDao().getAllSchedules().forEach { entity ->
+                            val schedule = entity.toDomain()
+                            if (schedule.enabled && !schedule.paused) {
+                                RotationScheduler.scheduleOrUpdate(
+                                    context.applicationContext,
+                                    schedule,
+                                    slotId = entity.id,
+                                )
+                            }
                         }
                     }
                 } finally {

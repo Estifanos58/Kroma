@@ -199,6 +199,15 @@ interface PlaylistDao {
     @Query("SELECT * FROM rotation_schedule WHERE id = 1 LIMIT 1")
     suspend fun getSchedule(): RotationScheduleEntity?
 
+    @Query("SELECT * FROM rotation_schedule WHERE id = :slotId LIMIT 1")
+    fun observeScheduleById(slotId: Int): Flow<RotationScheduleEntity?>
+
+    @Query("SELECT * FROM rotation_schedule WHERE id = :slotId LIMIT 1")
+    suspend fun getScheduleById(slotId: Int): RotationScheduleEntity?
+
+    @Query("SELECT * FROM rotation_schedule ORDER BY id ASC")
+    suspend fun getAllSchedules(): List<RotationScheduleEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSchedule(entity: RotationScheduleEntity)
 }

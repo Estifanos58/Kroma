@@ -276,6 +276,8 @@ data class RotationSchedule(
     val distinctHomeAndLock: Boolean = false,
     val lastHomeAppliedId: String? = null,
     val lastLockAppliedId: String? = null,
+    val slotId: Int = 1,
+    val configuredAt: Long? = null,
 )
 
 data class AppSettings(
@@ -315,6 +317,7 @@ data class LiveWallpaperConfig(
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = 0L,
     val muted: Boolean = true,
+    val parallaxEnabled: Boolean = true,
     val parallaxIntensity: Float = 0.35f,
     val batterySaver: Boolean = true,
     val title: String = "",

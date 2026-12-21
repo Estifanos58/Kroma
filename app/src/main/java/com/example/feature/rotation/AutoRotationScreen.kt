@@ -74,6 +74,7 @@ import com.example.domain.model.UserCollection
 import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperTarget
 import com.example.domain.policy.RotationLogic
+import com.example.platform.scheduling.RotationScheduler
 import com.example.ui.components.KromaAmbientBackdrop
 import com.example.ui.components.KromaArtworkImage
 import com.example.ui.components.KromaGlassCard
@@ -102,30 +103,41 @@ fun AutoRotationScreen(
     collections: List<UserCollection> = emptyList(),
     onUseCollectionForRotation: (UserCollection) -> Unit = {},
     onDownloadCollectionOffline: (String) -> Unit = {},
+    lockSchedule: RotationSchedule? = null,
+    onSaveSlot: ((slotId: Int, playlist: RotationPlaylist, schedule: RotationSchedule) -> Unit)? = null,
+    onAdvanceSlotNow: ((slotId: Int) -> Unit)? = null,
+    onToggleSlotPause: ((slotId: Int) -> Unit)? = null,
+    onUseCollectionForSlot: ((UserCollection, Int) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onBack)
 
-    val schedulePlaylistMissing = schedule != null &&
-        schedule.playlistId.isNotBlank() &&
-        playlists.isNotEmpty() &&
-        playlists.none { it.id == schedule.playlistId }
+    val isDualSlotMode = onSaveSlot != null
+    var activeSlotId by remember { mutableIntStateOf(RotationScheduler.SLOT_HOME) }
+    val activeSchedule = if (isDualSlotMode && activeSlotId == RotationScheduler.SLOT_LOCK) lockSchedule else schedule
+    val slotDefaultTarget = if (activeSlotId == RotationScheduler.SLOT_LOCK) WallpaperTarget.LOCK else WallpaperTarget.HOME
+    val activeSlotLabel = if (activeSlotId == RotationScheduler.SLOT_LOCK) "Lock Screen" else "Home Screen"
 
-    val activeIdInit = schedule?.playlistId
+    val schedulePlaylistMissing = activeSchedule != null &&
+        activeSchedule.playlistId.isNotBlank() &&
+        playlists.isNotEmpty() &&
+        playlists.none { it.id == activeSchedule.playlistId }
+
+    val activeIdInit = activeSchedule?.playlistId
         ?.takeIf { id -> playlists.any { it.id == id } }
         ?: playlists.firstOrNull()?.id
         ?: "default_rotation"
 
-    var selectedPlaylistId by remember(playlists.size, schedule?.playlistId) { mutableStateOf(activeIdInit) }
+    var selectedPlaylistId by remember(activeSlotId, playlists.size, activeSchedule?.playlistId) { mutableStateOf(activeIdInit) }
     val currentPlaylist = playlists.firstOrNull { it.id == selectedPlaylistId } ?: playlists.firstOrNull()
 
-    var playlistTitle by remember(currentPlaylist?.id) {
+    var playlistTitle by remember(activeSlotId, currentPlaylist?.id) {
         mutableStateOf(currentPlaylist?.title ?: if (amoledOnly) "AMOLED Rotation" else "My Rotation Playlist")
     }
     val isCollectionPlaylist = currentPlaylist?.id?.startsWith("col_") == true
     val linkedCollectionId = if (isCollectionPlaylist) currentPlaylist.id.removePrefix("col_") else null
 
-    var orderedIds by remember(currentPlaylist?.id, currentPlaylist?.itemIds, localItems.size) {
+    var orderedIds by remember(activeSlotId, currentPlaylist?.id, currentPlaylist?.itemIds, localItems.size) {
         val availableIds = localItems.map { it.id }.toSet()
         val existingOrdered = currentPlaylist?.itemIds?.filter { it in availableIds }.orEmpty()
         if (currentPlaylist?.id?.startsWith("col_") == true) {
@@ -135,10 +147,10 @@ fun AutoRotationScreen(
             mutableStateOf((existingOrdered + missing).distinct())
         }
     }
-    var excludedIds by remember(currentPlaylist?.id) {
+    var excludedIds by remember(activeSlotId, currentPlaylist?.id) {
         mutableStateOf(currentPlaylist?.excludedIds ?: emptySet())
     }
-    var shuffle by remember(currentPlaylist?.id) { mutableStateOf(currentPlaylist?.isShuffle ?: true) }
+    var shuffle by remember(activeSlotId, currentPlaylist?.id) { mutableStateOf(currentPlaylist?.isShuffle ?: true) }
     val pendingCollectionDownloadCount = remember(currentPlaylist, localItems) {
         if (!isCollectionPlaylist) 0
         else {
@@ -147,16 +159,24 @@ fun AutoRotationScreen(
         }
     }
 
-    var enabled by remember(schedule) { mutableStateOf(schedule?.enabled ?: false) }
-    var interval by remember(schedule) { mutableStateOf(schedule?.interval ?: RotationInterval.DAILY) }
-    var target by remember(schedule) { mutableStateOf(schedule?.target ?: WallpaperTarget.BOTH) }
-    var distinctHomeAndLock by remember(schedule) { mutableStateOf(schedule?.distinctHomeAndLock ?: false) }
-    var avoidRecentCount by remember(schedule) { mutableIntStateOf((schedule?.avoidRecentCount ?: 3).coerceIn(1, 20)) }
-    var chargingOnly by remember(schedule) { mutableStateOf(schedule?.chargingOnly ?: false) }
-    var batterySaving by remember(schedule) { mutableStateOf(schedule?.batterySavingOnly ?: true) }
-    var wifiOnly by remember(schedule) { mutableStateOf(schedule?.wifiOnlyDownloads ?: true) }
-    var windowStart by remember(schedule) { mutableIntStateOf(schedule?.scheduleWindowStartHour ?: 0) }
-    var windowEnd by remember(schedule) { mutableIntStateOf(schedule?.scheduleWindowEndHour ?: 24) }
+    var enabled by remember(activeSlotId, activeSchedule) { mutableStateOf(activeSchedule?.enabled ?: false) }
+    var interval by remember(activeSlotId, activeSchedule) { mutableStateOf(activeSchedule?.interval ?: RotationInterval.DAILY) }
+    var target by remember(activeSlotId, activeSchedule) {
+        mutableStateOf(
+            if (isDualSlotMode) slotDefaultTarget else (activeSchedule?.target ?: WallpaperTarget.BOTH),
+        )
+    }
+    var distinctHomeAndLock by remember(activeSlotId, activeSchedule) {
+        mutableStateOf(if (isDualSlotMode) false else (activeSchedule?.distinctHomeAndLock ?: false))
+    }
+    var avoidRecentCount by remember(activeSlotId, activeSchedule) {
+        mutableIntStateOf((activeSchedule?.avoidRecentCount ?: 3).coerceIn(1, 20))
+    }
+    var chargingOnly by remember(activeSlotId, activeSchedule) { mutableStateOf(activeSchedule?.chargingOnly ?: false) }
+    var batterySaving by remember(activeSlotId, activeSchedule) { mutableStateOf(activeSchedule?.batterySavingOnly ?: true) }
+    var wifiOnly by remember(activeSlotId, activeSchedule) { mutableStateOf(activeSchedule?.wifiOnlyDownloads ?: true) }
+    var windowStart by remember(activeSlotId, activeSchedule) { mutableIntStateOf(activeSchedule?.scheduleWindowStartHour ?: 0) }
+    var windowEnd by remember(activeSlotId, activeSchedule) { mutableIntStateOf(activeSchedule?.scheduleWindowEndHour ?: 24) }
 
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
@@ -210,9 +230,42 @@ fun AutoRotationScreen(
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Text(
-                            text = "Scheduled AMOLED & playlist cycling",
+                            text = if (isDualSlotMode) {
+                                "Separate timers for Home & Lock screens"
+                            } else {
+                                "Scheduled AMOLED & playlist cycling"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            // Dual-slot Home Screen | Lock Screen selector
+            if (isDualSlotMode) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("rotation_slot_selector"),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        SlotSelectorChip(
+                            label = "Home Screen",
+                            schedule = schedule,
+                            selected = activeSlotId == RotationScheduler.SLOT_HOME,
+                            testTag = "rotation_slot_home",
+                            onClick = { activeSlotId = RotationScheduler.SLOT_HOME },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SlotSelectorChip(
+                            label = "Lock Screen",
+                            schedule = lockSchedule,
+                            selected = activeSlotId == RotationScheduler.SLOT_LOCK,
+                            testTag = "rotation_slot_lock",
+                            onClick = { activeSlotId = RotationScheduler.SLOT_LOCK },
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -221,17 +274,17 @@ fun AutoRotationScreen(
             // Live Status Summary
             item {
                 val statusLabel = when {
-                    schedule?.paused == true -> "Paused"
-                    schedule?.enabled == true -> "Active · ${schedule.interval.label}"
+                    activeSchedule?.paused == true -> "Paused"
+                    activeSchedule?.enabled == true -> "Active · ${activeSchedule.interval.label}"
                     else -> "Disabled"
                 }
                 val statusColor = when {
-                    schedule?.paused == true -> MaterialTheme.colorScheme.tertiary
-                    schedule?.enabled == true -> MaterialTheme.colorScheme.primary
+                    activeSchedule?.paused == true -> MaterialTheme.colorScheme.tertiary
+                    activeSchedule?.enabled == true -> MaterialTheme.colorScheme.primary
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
-                val previewNextRun = if (enabled && schedule?.paused != true) {
-                    schedule?.nextApproximateRunAt
+                val previewNextRun = if (enabled && activeSchedule?.paused != true) {
+                    activeSchedule?.nextApproximateRunAt
                         ?: RotationLogic.calculateNextRunAt(
                             System.currentTimeMillis(),
                             interval,
@@ -302,7 +355,15 @@ fun AutoRotationScreen(
                         )
                     }
 
-                    schedule?.lastAppliedAt?.let { lastMs ->
+                    activeSchedule?.configuredAt?.let { setMs ->
+                        Text(
+                            text = "Counting from: ${fmt.format(Date(setMs))}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("auto_rotation_counting_from"),
+                        )
+                    }
+                    activeSchedule?.lastAppliedAt?.let { lastMs ->
                         Text(
                             text = "Last rotated: ${fmt.format(Date(lastMs))}",
                             style = MaterialTheme.typography.labelSmall,
@@ -329,7 +390,7 @@ fun AutoRotationScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         OutlinedButton(
-                            onClick = onAdvanceNow,
+                            onClick = { onAdvanceSlotNow?.invoke(activeSlotId) ?: onAdvanceNow() },
                             shape = RoundedCornerShape(999.dp),
                             border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
                             modifier = Modifier
@@ -339,11 +400,11 @@ fun AutoRotationScreen(
                         ) {
                             Icon(Icons.Rounded.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Rotate Now")
+                            Text(if (isDualSlotMode) "Rotate ${if (activeSlotId == RotationScheduler.SLOT_LOCK) "Lock" else "Home"}" else "Rotate Now")
                         }
-                        if (schedule?.enabled == true) {
+                        if (activeSchedule?.enabled == true) {
                             OutlinedButton(
-                                onClick = onTogglePause,
+                                onClick = { onToggleSlotPause?.invoke(activeSlotId) ?: onTogglePause() },
                                 shape = RoundedCornerShape(999.dp),
                                 border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
                                 modifier = Modifier
@@ -352,12 +413,12 @@ fun AutoRotationScreen(
                                     .testTag("auto_rotation_pause_button"),
                             ) {
                                 Icon(
-                                    imageVector = if (schedule.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                    imageVector = if (activeSchedule.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (schedule.paused) "Resume" else "Pause")
+                                Text(if (activeSchedule.paused) "Resume" else "Pause")
                             }
                         }
                     }
@@ -399,8 +460,12 @@ fun AutoRotationScreen(
             item {
                 KromaGlassCard {
                     RotationSwitchRow(
-                        title = "Enable auto-rotation",
-                        subtitle = "Automatically switch wallpaper on schedule",
+                        title = if (isDualSlotMode) "Enable $activeSlotLabel rotation" else "Enable auto-rotation",
+                        subtitle = if (isDualSlotMode) {
+                            "Counts independently from when $activeSlotLabel is saved"
+                        } else {
+                            "Automatically switch wallpaper on schedule"
+                        },
                         checked = enabled,
                         testTag = "auto_rotation_enable_switch",
                         onChange = { enabled = it },
@@ -423,30 +488,38 @@ fun AutoRotationScreen(
                         }
                     }
 
-                    Text("Target screen", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        WallpaperTarget.entries.forEach { t ->
-                            FilterChip(
-                                selected = target == t,
-                                onClick = { target = t },
-                                label = { Text(t.name.lowercase().replaceFirstChar { it.uppercase() }) },
-                                shape = RoundedCornerShape(999.dp),
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
-                                    selectedLabelColor = MaterialTheme.colorScheme.primary,
-                                ),
-                                modifier = Modifier.testTag("auto_rotation_target_${t.name}"),
+                    if (!isDualSlotMode) {
+                        Text("Target screen", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            WallpaperTarget.entries.forEach { t ->
+                                FilterChip(
+                                    selected = target == t,
+                                    onClick = { target = t },
+                                    label = { Text(t.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                                    shape = RoundedCornerShape(999.dp),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                                        selectedLabelColor = MaterialTheme.colorScheme.primary,
+                                    ),
+                                    modifier = Modifier.testTag("auto_rotation_target_${t.name}"),
+                                )
+                            }
+                        }
+
+                        if (target == WallpaperTarget.BOTH) {
+                            RotationSwitchRow(
+                                title = "Different images on Home & Lock",
+                                subtitle = "Picks two different images from the collection and avoids repeating the previous pair next interval.",
+                                checked = distinctHomeAndLock,
+                                testTag = "auto_rotation_distinct_home_lock_switch",
+                                onChange = { distinctHomeAndLock = it },
                             )
                         }
-                    }
-
-                    if (target == WallpaperTarget.BOTH) {
-                        RotationSwitchRow(
-                            title = "Different images on Home & Lock",
-                            subtitle = "Picks two different images from the collection and avoids repeating the previous pair next interval.",
-                            checked = distinctHomeAndLock,
-                            testTag = "auto_rotation_distinct_home_lock_switch",
-                            onChange = { distinctHomeAndLock = it },
+                    } else {
+                        Text(
+                            text = "This timer rotates only the $activeSlotLabel. If both screens share the same collection, Kroma avoids picking the image currently shown on the other screen.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -681,7 +754,11 @@ fun AutoRotationScreen(
                                 FilterChip(
                                     selected = selected,
                                     onClick = {
-                                        onUseCollectionForRotation(col)
+                                        if (onUseCollectionForSlot != null) {
+                                            onUseCollectionForSlot(col, activeSlotId)
+                                        } else {
+                                            onUseCollectionForRotation(col)
+                                        }
                                         selectedPlaylistId = colPlaylistId
                                     },
                                     label = { Text("${col.name} (${col.itemCount})") },
@@ -806,30 +883,38 @@ fun AutoRotationScreen(
                             excludedIds = excludedIds,
                             createdAt = currentPlaylist?.createdAt ?: System.currentTimeMillis(),
                         )
-                        val effectiveDistinct = distinctHomeAndLock && target == WallpaperTarget.BOTH
+                        val saveTarget = if (isDualSlotMode) slotDefaultTarget else target
+                        val effectiveDistinct = !isDualSlotMode && distinctHomeAndLock && saveTarget == WallpaperTarget.BOTH
+                        val nowMs = System.currentTimeMillis()
                         val sch = RotationSchedule(
+                            slotId = activeSlotId,
                             playlistId = pl.id,
                             enabled = enabled,
                             paused = false,
-                            target = target,
+                            target = saveTarget,
                             interval = interval,
                             wifiOnlyDownloads = wifiOnly,
                             batterySavingOnly = batterySaving,
                             chargingOnly = chargingOnly,
                             avoidRecentCount = if (effectiveDistinct) avoidRecentCount.coerceIn(2, 20) else avoidRecentCount.coerceIn(1, 20),
-                            recentAppliedIds = schedule?.recentAppliedIds ?: emptyList(),
-                            lastAppliedId = schedule?.lastAppliedId,
-                            lastAppliedAt = schedule?.lastAppliedAt,
+                            recentAppliedIds = activeSchedule?.recentAppliedIds ?: emptyList(),
+                            lastAppliedId = activeSchedule?.lastAppliedId,
+                            lastAppliedAt = activeSchedule?.lastAppliedAt,
+                            configuredAt = if (enabled) nowMs else activeSchedule?.configuredAt,
                             nextApproximateRunAt = if (enabled) {
-                                RotationLogic.calculateNextRunAt(System.currentTimeMillis(), interval, windowStart, windowEnd)
+                                RotationLogic.calculateNextRunAt(nowMs, interval, windowStart, windowEnd)
                             } else null,
                             scheduleWindowStartHour = windowStart,
                             scheduleWindowEndHour = windowEnd,
                             distinctHomeAndLock = effectiveDistinct,
-                            lastHomeAppliedId = schedule?.lastHomeAppliedId,
-                            lastLockAppliedId = schedule?.lastLockAppliedId,
+                            lastHomeAppliedId = activeSchedule?.lastHomeAppliedId,
+                            lastLockAppliedId = activeSchedule?.lastLockAppliedId,
                         )
-                        onSave(pl, sch)
+                        if (onSaveSlot != null) {
+                            onSaveSlot(activeSlotId, pl, sch)
+                        } else {
+                            onSave(pl, sch)
+                        }
                     },
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
@@ -837,7 +922,13 @@ fun AutoRotationScreen(
                         .height(52.dp)
                         .testTag("auto_rotation_save_button"),
                 ) {
-                    Text("Save Schedule")
+                    Text(
+                        if (isDualSlotMode) {
+                            "Save ${if (activeSlotId == RotationScheduler.SLOT_LOCK) "Lock" else "Home"} Schedule"
+                        } else {
+                            "Save Schedule"
+                        },
+                    )
                 }
             }
         }
@@ -869,11 +960,12 @@ fun AutoRotationScreen(
                         excludedIds = emptySet(),
                         createdAt = System.currentTimeMillis(),
                     )
-                    val sch = (schedule ?: RotationSchedule(
+                    val sch = (activeSchedule ?: RotationSchedule(
+                        slotId = activeSlotId,
                         playlistId = newId,
                         enabled = false,
                         paused = false,
-                        target = target,
+                        target = if (isDualSlotMode) slotDefaultTarget else target,
                         interval = interval,
                         wifiOnlyDownloads = wifiOnly,
                         batterySavingOnly = batterySaving,
@@ -883,8 +975,16 @@ fun AutoRotationScreen(
                         lastAppliedId = null,
                         lastAppliedAt = null,
                         nextApproximateRunAt = null,
-                    )).copy(playlistId = newId)
-                    onSave(pl, sch)
+                    )).copy(
+                        slotId = activeSlotId,
+                        playlistId = newId,
+                        target = if (isDualSlotMode) slotDefaultTarget else target,
+                    )
+                    if (onSaveSlot != null) {
+                        onSaveSlot(activeSlotId, pl, sch)
+                    } else {
+                        onSave(pl, sch)
+                    }
                     selectedPlaylistId = newId
                     playlistTitle = trimmed
                     showCreatePlaylistDialog = false
@@ -910,6 +1010,77 @@ fun AutoRotationScreen(
             },
             dismissButton = { TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun SlotSelectorChip(
+    label: String,
+    schedule: RotationSchedule?,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val statusDotColor = when {
+        schedule?.paused == true -> MaterialTheme.colorScheme.tertiary
+        schedule?.enabled == true -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+    }
+    val subLabel = when {
+        schedule?.paused == true -> "Paused"
+        schedule?.enabled == true -> schedule.interval.label
+        else -> "Off"
+    }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.85f)
+        },
+        border = BorderStroke(
+            width = if (selected) 1.25.dp else 0.75.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.12f),
+        ),
+        modifier = modifier
+            .height(58.dp)
+            .testTag(testTag),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(statusDotColor),
+                )
+                Text(
+                    text = subLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = statusDotColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 

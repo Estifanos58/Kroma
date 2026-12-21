@@ -29,7 +29,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -61,8 +60,8 @@ class KromaLiveWallpaperService : WallpaperService() {
         private var posterBitmap: Bitmap? = null
         private var visibleState: Boolean = false
         private var scrollOffsetX: Float = 0.5f
-        private var tiltX: Float = 0f
-        private var tiltY: Float = 0f
+        private var motionState: ParallaxMotionState = ParallaxMotionState()
+        private var activeSensorType: ParallaxSensorType = ParallaxSensorType.NONE
         private var surfaceReady: Boolean = false
 
         override fun onSurfaceCreated(holder: SurfaceHolder) {
@@ -120,21 +119,38 @@ class KromaLiveWallpaperService : WallpaperService() {
         private fun reloadConfigAndStart() {
             loadJob?.cancel()
             loadJob = engineScope.launch {
-                config = runCatching { settingsRepo.liveConfigFlow.first() }.getOrDefault(LiveWallpaperConfig())
-                if (!visibleState || !surfaceReady) return@launch
+                settingsRepo.liveConfigFlow.collect { latestConfig ->
+                    val mediaChanged = latestConfig.mode != config.mode ||
+                        latestConfig.mediaPath != config.mediaPath ||
+                        latestConfig.posterPath != config.posterPath ||
+                        latestConfig.trimStartMs != config.trimStartMs ||
+                        latestConfig.trimEndMs != config.trimEndMs
+                    val firstLoad = posterBitmap == null && exoPlayer == null
+                    config = latestConfig
+                    if (!visibleState || !surfaceReady) return@collect
 
-                if (config.mode == LiveWallpaperMode.VIDEO && config.mediaPath.isNotBlank()) {
-                    val file = File(config.mediaPath)
-                    if (file.exists()) {
-                        startVideoPlayback(file)
+                    if (config.mode == LiveWallpaperMode.VIDEO && config.mediaPath.isNotBlank()) {
+                        val file = File(config.mediaPath)
+                        if (file.exists()) {
+                            if (mediaChanged || firstLoad) {
+                                startVideoPlayback(file)
+                            }
+                        } else {
+                            if (mediaChanged || firstLoad) {
+                                loadPosterOrGenerateAsync()
+                            }
+                        }
                     } else {
-                        loadPosterOrGenerateAsync()
+                        releasePlayer()
+                        if (mediaChanged || firstLoad || posterBitmap == null) {
+                            loadPosterBitmap()
+                        }
+                        if (!ParallaxMath.isMotionActive(config.parallaxEnabled, config.batterySaver, config.parallaxIntensity)) {
+                            motionState = ParallaxMotionState()
+                        }
+                        registerParallaxSensorIfAllowed()
+                        drawStaticOrParallaxFrame()
                     }
-                } else {
-                    releasePlayer()
-                    loadPosterBitmap()
-                    registerParallaxSensorIfAllowed()
-                    drawStaticOrParallaxFrame()
                 }
             }
         }
@@ -236,24 +252,56 @@ class KromaLiveWallpaperService : WallpaperService() {
         }
 
         private fun registerParallaxSensorIfAllowed() {
-            if (config.batterySaver || config.parallaxIntensity <= 0.01f) {
+            if (!ParallaxMath.isMotionActive(config.parallaxEnabled, config.batterySaver, config.parallaxIntensity)) {
                 unregisterSensor()
+                activeSensorType = ParallaxSensorType.NONE
+                motionState = ParallaxMotionState()
                 return
             }
-            val sensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
-            sensorManager?.registerListener(this, sensor, SensorManager.SENSOR_DELAY_UI)
+            val sm = sensorManager ?: return
+            val gyro = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+            val accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            val desiredType = ParallaxMath.selectSensorType(hasGyroscope = gyro != null, hasAccelerometer = accel != null)
+            if (desiredType == activeSensorType && desiredType != ParallaxSensorType.NONE) {
+                return
+            }
+            unregisterSensor()
+            activeSensorType = desiredType
+            val sensor = when (desiredType) {
+                ParallaxSensorType.GYROSCOPE -> gyro
+                ParallaxSensorType.ACCELEROMETER -> accel
+                ParallaxSensorType.NONE -> null
+            } ?: return
+            motionState = ParallaxMotionState()
+            sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
         }
 
         private fun unregisterSensor() {
             runCatching { sensorManager?.unregisterListener(this) }
+            activeSensorType = ParallaxSensorType.NONE
         }
 
         override fun onSensorChanged(event: SensorEvent?) {
-            if (!visibleState || event == null) return
-            val rawX = (event.values[0] / 9.8f).coerceIn(-1f, 1f)
-            val rawY = (event.values[1] / 9.8f).coerceIn(-1f, 1f)
-            tiltX = tiltX * 0.85f + rawX * 0.15f
-            tiltY = tiltY * 0.85f + rawY * 0.15f
+            if (!visibleState || event == null || event.values.size < 2) return
+            if (!ParallaxMath.isMotionActive(config.parallaxEnabled, config.batterySaver, config.parallaxIntensity)) {
+                return
+            }
+            motionState = when (event.sensor.type) {
+                Sensor.TYPE_GYROSCOPE -> ParallaxMath.integrateGyroscope(
+                    state = motionState,
+                    angularRateX = event.values[0],
+                    angularRateY = event.values[1],
+                    timestampNs = event.timestamp,
+                    intensity = config.parallaxIntensity,
+                )
+                Sensor.TYPE_ACCELEROMETER -> ParallaxMath.smoothAccelerometer(
+                    state = motionState,
+                    accelX = event.values[0],
+                    accelY = event.values[1],
+                    intensity = config.parallaxIntensity,
+                )
+                else -> motionState
+            }
             drawStaticOrParallaxFrame()
         }
 
@@ -273,29 +321,26 @@ class KromaLiveWallpaperService : WallpaperService() {
                 }
 
                 canvas.drawColor(Color.BLACK)
-                val intensity = config.parallaxIntensity.coerceIn(0f, 1f)
-                val scalePad = 1f + intensity * 0.12f
-                val srcAspect = bmp.width.toFloat() / bmp.height.toFloat()
-                val dstAspect = w / h
+                val transform = ParallaxMath.computeTransform(
+                    srcWidth = bmp.width,
+                    srcHeight = bmp.height,
+                    dstWidth = w,
+                    dstHeight = h,
+                    intensity = config.parallaxIntensity,
+                    scrollOffsetX = scrollOffsetX,
+                    tiltX = motionState.tiltX,
+                    tiltY = motionState.tiltY,
+                    enabled = config.parallaxEnabled,
+                )
+                val left = ((w - transform.drawWidth) / 2f + transform.shiftX).roundToInt()
+                val top = ((h - transform.drawHeight) / 2f + transform.shiftY).roundToInt()
 
-                val drawW: Float
-                val drawH: Float
-                if (srcAspect > dstAspect) {
-                    drawH = h * scalePad
-                    drawW = drawH * srcAspect
-                } else {
-                    drawW = w * scalePad
-                    drawH = drawW / srcAspect
-                }
-
-                val extraX = (drawW - w) / 2f
-                val extraY = (drawH - h) / 2f
-                val shiftX = ((scrollOffsetX - 0.5f) * -extraX) + (tiltX * extraX * 0.65f)
-                val shiftY = (tiltY * extraY * 0.65f)
-                val left = ((w - drawW) / 2f + shiftX).roundToInt()
-                val top = ((h - drawH) / 2f + shiftY).roundToInt()
-
-                val dst = Rect(left, top, (left + drawW).roundToInt(), (top + drawH).roundToInt())
+                val dst = Rect(
+                    left,
+                    top,
+                    (left + transform.drawWidth).roundToInt(),
+                    (top + transform.drawHeight).roundToInt(),
+                )
                 val paint = Paint(Paint.FILTER_BITMAP_FLAG)
                 canvas.drawBitmap(bmp, null, dst, paint)
             } catch (_: Exception) {

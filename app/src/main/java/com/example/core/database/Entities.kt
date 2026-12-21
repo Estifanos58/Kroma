@@ -163,6 +163,7 @@ data class RotationScheduleEntity(
     val distinctHomeAndLock: Boolean = false,
     val lastHomeAppliedId: String? = null,
     val lastLockAppliedId: String? = null,
+    val configuredAt: Long? = null,
 )
 
 @Entity(tableName = "blocked_users")
