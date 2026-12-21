@@ -203,8 +203,29 @@ class LocalLibraryRepository(
 
     suspend fun addToCollection(collectionId: String, mediaIds: List<String>) {
         val now = System.currentTimeMillis()
-        mediaIds.forEachIndexed { idx, mediaId ->
-            collectionDao.addItem(CollectionItemCrossRef(collectionId, mediaId, now, idx))
+        val existingRefs = collectionDao.getAllCrossRefs().filter { it.collectionId == collectionId }
+        val existingIds = existingRefs.map { it.mediaId }.toSet()
+        var nextOrder = (existingRefs.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        mediaIds.distinct().forEach { mediaId ->
+            if (mediaId !in existingIds) {
+                collectionDao.addItem(CollectionItemCrossRef(collectionId, mediaId, now, nextOrder++))
+            }
+        }
+    }
+
+    suspend fun addWallpapersToCollection(collectionId: String, wallpapers: List<Wallpaper>) {
+        if (wallpapers.isEmpty()) return
+        runInTransaction {
+            wallpapers.forEach { wp ->
+                val existing = wallpaperDao.getById(wp.id)
+                val merged = if (wp.localFilePath.isNullOrBlank() && !existing?.localFilePath.isNullOrBlank()) {
+                    wp.copy(localFilePath = existing.localFilePath)
+                } else {
+                    wp
+                }
+                wallpaperDao.upsert(merged.toEntity())
+            }
+            addToCollection(collectionId, wallpapers.map { it.id })
         }
     }
 

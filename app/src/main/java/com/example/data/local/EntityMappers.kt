@@ -213,6 +213,9 @@ fun RotationScheduleEntity.toDomain(): RotationSchedule = RotationSchedule(
     nextApproximateRunAt = nextApproximateRunAt,
     scheduleWindowStartHour = scheduleWindowStartHour,
     scheduleWindowEndHour = scheduleWindowEndHour,
+    distinctHomeAndLock = distinctHomeAndLock,
+    lastHomeAppliedId = lastHomeAppliedId,
+    lastLockAppliedId = lastLockAppliedId,
 )
 
 fun RotationSchedule.toEntity(): RotationScheduleEntity = RotationScheduleEntity(
@@ -232,6 +235,9 @@ fun RotationSchedule.toEntity(): RotationScheduleEntity = RotationScheduleEntity
     nextApproximateRunAt = nextApproximateRunAt,
     scheduleWindowStartHour = scheduleWindowStartHour,
     scheduleWindowEndHour = scheduleWindowEndHour,
+    distinctHomeAndLock = distinctHomeAndLock,
+    lastHomeAppliedId = lastHomeAppliedId,
+    lastLockAppliedId = lastLockAppliedId,
 )
 
 fun ReportEntity.toDomain(): ReportEntry = ReportEntry(

@@ -331,6 +331,241 @@ class RotationWorkerTest {
     }
 
     @Test
+    fun `consecutive manual rotations with persistRotationProgress true advance sequential playlist without enabling schedule`() = runTest {
+        var savedSchedule: RotationSchedule? = sampleSchedule(
+            enabled = false,
+            paused = true,
+        ).copy(nextApproximateRunAt = 999L)
+        val playlist = RotationPlaylist(
+            id = "default_rotation",
+            title = "My Sequence",
+            isShuffle = false,
+            itemIds = listOf("img_1", "img_2", "img_3"),
+            excludedIds = emptySet(),
+            createdAt = 1L,
+        )
+        val images = listOf(
+            sampleWallpaper("img_1", "One", path = "/tmp/1.jpg"),
+            sampleWallpaper("img_2", "Two", path = "/tmp/2.jpg"),
+            sampleWallpaper("img_3", "Three", path = "/tmp/3.jpg"),
+        )
+        val executor = RotationExecutor(
+            RotationDependencies(
+                loadSchedule = { savedSchedule },
+                saveSchedule = { savedSchedule = it },
+                loadSettings = { AppSettings(rotationAmoledOnly = false, rotationAutoFetchAmoled = false) },
+                loadPlaylist = { playlist },
+                loadLocalImages = { images },
+                fileExists = { true },
+                isNetworkAllowed = { false },
+                fetchAndDownloadAmoled = { null },
+                applyWallpaper = { _, target -> ApplyWallpaperResult.Success("ok", target) },
+                recordAppliedHistory = { _, _, _ -> },
+                notifyApplied = { _, _ -> },
+                refreshWidget = { _, _ -> },
+                nowMs = { noonMs },
+                timeZone = utc,
+            ),
+        )
+
+        val first = executor.execute(ignoreScheduleWindow = true, ignoreEnabledState = true, persistSchedule = false, persistRotationProgress = true) as RotationExecutionOutcome.Applied
+        val second = executor.execute(ignoreScheduleWindow = true, ignoreEnabledState = true, persistSchedule = false, persistRotationProgress = true) as RotationExecutionOutcome.Applied
+        val third = executor.execute(ignoreScheduleWindow = true, ignoreEnabledState = true, persistSchedule = false, persistRotationProgress = true) as RotationExecutionOutcome.Applied
+        val fourth = executor.execute(ignoreScheduleWindow = true, ignoreEnabledState = true, persistSchedule = false, persistRotationProgress = true) as RotationExecutionOutcome.Applied
+
+        assertEquals(listOf("img_1", "img_2", "img_3", "img_1"), listOf(first.wallpaperId, second.wallpaperId, third.wallpaperId, fourth.wallpaperId))
+        // Schedule enabled/paused/nextApproximateRunAt stay untouched
+        assertFalse(savedSchedule!!.enabled)
+        assertTrue(savedSchedule!!.paused)
+        assertEquals(999L, savedSchedule!!.nextApproximateRunAt)
+        assertEquals("img_1", savedSchedule!!.lastAppliedId)
+        assertEquals(listOf("img_2", "img_3", "img_1"), savedSchedule!!.recentAppliedIds)
+    }
+
+    @Test
+    fun `consecutive manual shuffle rotations avoid repeating the previous image`() = runTest {
+        var savedSchedule: RotationSchedule? = sampleSchedule(enabled = false, paused = false)
+        val playlist = RotationPlaylist(
+            id = "default_rotation",
+            title = "Two Photos",
+            isShuffle = true,
+            itemIds = listOf("a", "b"),
+            excludedIds = emptySet(),
+            createdAt = 1L,
+        )
+        val images = listOf(
+            sampleWallpaper("a", "Alpha", path = "/tmp/a.jpg"),
+            sampleWallpaper("b", "Beta", path = "/tmp/b.jpg"),
+        )
+        val executor = RotationExecutor(
+            RotationDependencies(
+                loadSchedule = { savedSchedule },
+                saveSchedule = { savedSchedule = it },
+                loadSettings = { AppSettings(rotationAmoledOnly = false, rotationAutoFetchAmoled = false) },
+                loadPlaylist = { playlist },
+                loadLocalImages = { images },
+                fileExists = { true },
+                isNetworkAllowed = { false },
+                fetchAndDownloadAmoled = { null },
+                applyWallpaper = { _, target -> ApplyWallpaperResult.Success("ok", target) },
+                recordAppliedHistory = { _, _, _ -> },
+                notifyApplied = { _, _ -> },
+                refreshWidget = { _, _ -> },
+                nowMs = { noonMs },
+                timeZone = utc,
+            ),
+        )
+
+        val first = executor.execute(ignoreScheduleWindow = true, ignoreEnabledState = true, persistSchedule = false, persistRotationProgress = true) as RotationExecutionOutcome.Applied
+        val second = executor.execute(ignoreScheduleWindow = true, ignoreEnabledState = true, persistSchedule = false, persistRotationProgress = true) as RotationExecutionOutcome.Applied
+        val third = executor.execute(ignoreScheduleWindow = true, ignoreEnabledState = true, persistSchedule = false, persistRotationProgress = true) as RotationExecutionOutcome.Applied
+
+        assertTrue(first.wallpaperId != second.wallpaperId)
+        assertTrue(second.wallpaperId != third.wallpaperId)
+    }
+
+    @Test
+    fun `distinct home and lock rotation on 4-item sequential collection never repeats previous pair`() = runTest {
+        var savedSchedule: RotationSchedule? = sampleSchedule(
+            enabled = true,
+            paused = false,
+            target = WallpaperTarget.BOTH,
+        ).copy(distinctHomeAndLock = true, avoidRecentCount = 4)
+        val playlist = RotationPlaylist(
+            id = "default_rotation",
+            title = "Quad",
+            isShuffle = false,
+            itemIds = listOf("a", "b", "c", "d"),
+            excludedIds = emptySet(),
+            createdAt = 1L,
+        )
+        val images = listOf(
+            sampleWallpaper("a", "A", path = "/tmp/a.jpg"),
+            sampleWallpaper("b", "B", path = "/tmp/b.jpg"),
+            sampleWallpaper("c", "C", path = "/tmp/c.jpg"),
+            sampleWallpaper("d", "D", path = "/tmp/d.jpg"),
+        )
+        val appliedTargets = mutableListOf<Pair<String, WallpaperTarget>>()
+        val historyCalls = mutableListOf<Pair<String, WallpaperTarget>>()
+        val executor = RotationExecutor(
+            RotationDependencies(
+                loadSchedule = { savedSchedule },
+                saveSchedule = { savedSchedule = it },
+                loadSettings = { AppSettings(rotationAmoledOnly = false, rotationAutoFetchAmoled = false) },
+                loadPlaylist = { playlist },
+                loadLocalImages = { images },
+                fileExists = { true },
+                isNetworkAllowed = { false },
+                fetchAndDownloadAmoled = { null },
+                applyWallpaper = { file, target ->
+                    appliedTargets += file.nameWithoutExtension to target
+                    ApplyWallpaperResult.Success("ok", target)
+                },
+                recordAppliedHistory = { id, target, _ -> historyCalls += id to target },
+                notifyApplied = { _, _ -> },
+                refreshWidget = { _, _ -> },
+                nowMs = { noonMs },
+                timeZone = utc,
+            ),
+        )
+
+        val r1 = executor.execute() as RotationExecutionOutcome.Applied
+        assertEquals("a", r1.wallpaperId)
+        assertEquals("b", r1.secondaryWallpaperId)
+        assertEquals("a", savedSchedule!!.lastHomeAppliedId)
+        assertEquals("b", savedSchedule!!.lastLockAppliedId)
+
+        val r2 = executor.execute() as RotationExecutionOutcome.Applied
+        assertEquals("c", r2.wallpaperId)
+        assertEquals("d", r2.secondaryWallpaperId)
+        assertTrue(setOf(r1.wallpaperId, r1.secondaryWallpaperId).intersect(setOf(r2.wallpaperId, r2.secondaryWallpaperId)).isEmpty())
+
+        val r3 = executor.execute() as RotationExecutionOutcome.Applied
+        assertEquals("a", r3.wallpaperId)
+        assertEquals("b", r3.secondaryWallpaperId)
+        assertTrue(setOf(r2.wallpaperId, r2.secondaryWallpaperId).intersect(setOf(r3.wallpaperId, r3.secondaryWallpaperId)).isEmpty())
+
+        assertEquals(
+            listOf(
+                "a" to WallpaperTarget.HOME,
+                "b" to WallpaperTarget.LOCK,
+                "c" to WallpaperTarget.HOME,
+                "d" to WallpaperTarget.LOCK,
+                "a" to WallpaperTarget.HOME,
+                "b" to WallpaperTarget.LOCK,
+            ),
+            appliedTargets,
+        )
+        assertEquals(6, historyCalls.size)
+    }
+
+    @Test
+    fun `distinct home and lock shuffle never repeats previous pair for 4+ items even with high avoidRecentCount`() = runTest {
+        var savedSchedule: RotationSchedule? = sampleSchedule(
+            enabled = true,
+            paused = false,
+            target = WallpaperTarget.BOTH,
+        ).copy(distinctHomeAndLock = true, avoidRecentCount = 20)
+        val playlist = RotationPlaylist(
+            id = "default_rotation",
+            title = "Shuffle Quad",
+            isShuffle = true,
+            itemIds = listOf("a", "b", "c", "d"),
+            excludedIds = emptySet(),
+            createdAt = 1L,
+        )
+        val images = listOf("a", "b", "c", "d").map { sampleWallpaper(it, it.uppercase(), path = "/tmp/$it.jpg") }
+        val executor = RotationExecutor(
+            RotationDependencies(
+                loadSchedule = { savedSchedule },
+                saveSchedule = { savedSchedule = it },
+                loadSettings = { AppSettings(rotationAmoledOnly = false, rotationAutoFetchAmoled = false) },
+                loadPlaylist = { playlist },
+                loadLocalImages = { images },
+                fileExists = { true },
+                isNetworkAllowed = { false },
+                fetchAndDownloadAmoled = { null },
+                applyWallpaper = { _, target -> ApplyWallpaperResult.Success("ok", target) },
+                recordAppliedHistory = { _, _, _ -> },
+                notifyApplied = { _, _ -> },
+                refreshWidget = { _, _ -> },
+                nowMs = { noonMs },
+                timeZone = utc,
+            ),
+        )
+
+        var prevPair = emptySet<String>()
+        repeat(10) {
+            val res = executor.execute() as RotationExecutionOutcome.Applied
+            val curPair = setOf(res.wallpaperId, res.secondaryWallpaperId!!)
+            assertEquals(2, curPair.size)
+            assertTrue("Expected disjoint consecutive pairs, prev=$prevPair cur=$curPair", prevPair.intersect(curPair).isEmpty())
+            prevPair = curPair
+        }
+    }
+
+    @Test
+    fun `distinct home and lock swaps on 2 items and shifts both screens on 3 items`() {
+        val twoList = RotationPlaylist("p2", "Two", false, listOf("a", "b"), emptySet(), 1L)
+        var sch = sampleSchedule(target = WallpaperTarget.BOTH).copy(distinctHomeAndLock = true)
+        val p1 = com.example.domain.policy.RotationLogic.pickNextPair(twoList, sch)!!
+        assertEquals("a" to "b", p1.homeId to p1.lockId)
+        sch = sch.copy(lastHomeAppliedId = p1.homeId, lastLockAppliedId = p1.lockId, recentAppliedIds = listOf(p1.homeId, p1.lockId))
+        val p2 = com.example.domain.policy.RotationLogic.pickNextPair(twoList, sch)!!
+        assertEquals("b" to "a", p2.homeId to p2.lockId)
+
+        val threeList = RotationPlaylist("p3", "Three", false, listOf("a", "b", "c"), emptySet(), 1L)
+        var sch3 = sampleSchedule(target = WallpaperTarget.BOTH).copy(distinctHomeAndLock = true)
+        val t1 = com.example.domain.policy.RotationLogic.pickNextPair(threeList, sch3)!!
+        assertTrue(t1.homeId != t1.lockId)
+        sch3 = sch3.copy(lastHomeAppliedId = t1.homeId, lastLockAppliedId = t1.lockId, recentAppliedIds = listOf(t1.homeId, t1.lockId))
+        val t2 = com.example.domain.policy.RotationLogic.pickNextPair(threeList, sch3)!!
+        assertTrue(t2.homeId != t2.lockId)
+        assertTrue(t2.homeId !in setOf(t1.homeId, t1.lockId))
+        assertTrue(t2.lockId != t1.lockId)
+    }
+
+    @Test
     fun `overnight window and 15m 3h intervals compute accurately`() {
         val req15 = RotationScheduler.buildPeriodicRequest(sampleSchedule(interval = RotationInterval.FIFTEEN_MINUTES))
         assertEquals(15 * 60_000L, req15.workSpec.intervalDuration)

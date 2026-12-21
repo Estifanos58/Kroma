@@ -50,6 +50,8 @@ sealed interface RotationExecutionOutcome {
         val appliedTarget: WallpaperTarget,
         val nextRunAt: Long,
         val autoFetched: Boolean,
+        val secondaryWallpaperId: String? = null,
+        val secondaryTitle: String? = null,
     ) : RotationExecutionOutcome
 
     data class Skipped(val reason: String) : RotationExecutionOutcome
@@ -83,6 +85,7 @@ class RotationExecutor(private val deps: RotationDependencies) {
         ignoreScheduleWindow: Boolean = false,
         ignoreEnabledState: Boolean = false,
         persistSchedule: Boolean = true,
+        persistRotationProgress: Boolean = persistSchedule,
     ): RotationExecutionOutcome {
         val schedule = deps.loadSchedule() ?: return RotationExecutionOutcome.Skipped("No schedule configured.")
         if (!ignoreEnabledState && !schedule.enabled) return RotationExecutionOutcome.Skipped("Rotation is disabled.")
@@ -163,6 +166,73 @@ class RotationExecutor(private val deps: RotationDependencies) {
             createdAt = savedPlaylist?.createdAt ?: now,
         )
 
+        if (schedule.target == WallpaperTarget.BOTH && schedule.distinctHomeAndLock) {
+            val pair = RotationLogic.pickNextPair(effectivePlaylist, schedule)
+                ?: return RotationExecutionOutcome.Skipped("Unable to choose next wallpapers.")
+            val homeWp = availableLocal.firstOrNull { it.id == pair.homeId }
+                ?: return RotationExecutionOutcome.Skipped("Chosen Home wallpaper is missing locally.")
+            val lockWp = availableLocal.firstOrNull { it.id == pair.lockId }
+                ?: return RotationExecutionOutcome.Skipped("Chosen Lock wallpaper is missing locally.")
+            val homePath = homeWp.localFilePath
+                ?: return RotationExecutionOutcome.Skipped("Chosen Home wallpaper has no local file path.")
+            val lockPath = lockWp.localFilePath
+                ?: return RotationExecutionOutcome.Skipped("Chosen Lock wallpaper has no local file path.")
+
+            if (homeWp.id != lockWp.id) {
+                val homeResult = deps.applyWallpaper(File(homePath), WallpaperTarget.HOME)
+                if (homeResult is ApplyWallpaperResult.Error) {
+                    return RotationExecutionOutcome.RetryLater("Home screen update failed: ${homeResult.message}")
+                }
+                val lockResult = deps.applyWallpaper(File(lockPath), WallpaperTarget.LOCK)
+                if (lockResult is ApplyWallpaperResult.Error) {
+                    return RotationExecutionOutcome.RetryLater("Home updated, Lock screen failed: ${lockResult.message}")
+                }
+
+                val avoidCount = schedule.avoidRecentCount.coerceAtLeast(2)
+                val recent = (schedule.recentAppliedIds + homeWp.id + lockWp.id).takeLast(avoidCount)
+                val nextRun = RotationLogic.calculateNextRunAt(
+                    nowMs = now,
+                    interval = schedule.interval,
+                    windowStartHour = schedule.scheduleWindowStartHour,
+                    windowEndHour = schedule.scheduleWindowEndHour,
+                    timeZone = deps.timeZone,
+                )
+                if (persistSchedule || persistRotationProgress) {
+                    val nextApprox = if (persistSchedule && schedule.enabled && !schedule.paused) {
+                        nextRun
+                    } else {
+                        schedule.nextApproximateRunAt
+                    }
+                    deps.saveSchedule(
+                        schedule.copy(
+                            lastAppliedId = homeWp.id,
+                            lastHomeAppliedId = homeWp.id,
+                            lastLockAppliedId = lockWp.id,
+                            lastAppliedAt = now,
+                            nextApproximateRunAt = nextApprox,
+                            recentAppliedIds = recent,
+                        ),
+                    )
+                }
+                deps.recordAppliedHistory(homeWp.id, WallpaperTarget.HOME, now)
+                deps.recordAppliedHistory(lockWp.id, WallpaperTarget.LOCK, now)
+                val combinedTitle = "Home: ${homeWp.title} · Lock: ${lockWp.title}"
+                deps.notifyApplied(settings, combinedTitle)
+                deps.refreshWidget(homeWp.title, homePath)
+
+                return RotationExecutionOutcome.Applied(
+                    wallpaperId = homeWp.id,
+                    title = combinedTitle,
+                    filePath = homePath,
+                    appliedTarget = WallpaperTarget.BOTH,
+                    nextRunAt = nextRun,
+                    autoFetched = autoFetched,
+                    secondaryWallpaperId = lockWp.id,
+                    secondaryTitle = lockWp.title,
+                )
+            }
+        }
+
         val nextId = RotationLogic.pickNextItemId(effectivePlaylist, schedule)
             ?: return RotationExecutionOutcome.Skipped("Unable to choose next wallpaper.")
 
@@ -184,12 +254,19 @@ class RotationExecutor(private val deps: RotationDependencies) {
                     windowEndHour = schedule.scheduleWindowEndHour,
                     timeZone = deps.timeZone,
                 )
-                if (persistSchedule) {
+                if (persistSchedule || persistRotationProgress) {
+                    val nextApprox = if (persistSchedule && schedule.enabled && !schedule.paused) {
+                        nextRun
+                    } else {
+                        schedule.nextApproximateRunAt
+                    }
                     deps.saveSchedule(
                         schedule.copy(
                             lastAppliedId = chosen.id,
+                            lastHomeAppliedId = if (applyResult.appliedTarget == WallpaperTarget.HOME || applyResult.appliedTarget == WallpaperTarget.BOTH) chosen.id else schedule.lastHomeAppliedId,
+                            lastLockAppliedId = if (applyResult.appliedTarget == WallpaperTarget.LOCK || applyResult.appliedTarget == WallpaperTarget.BOTH) chosen.id else schedule.lastLockAppliedId,
                             lastAppliedAt = now,
-                            nextApproximateRunAt = nextRun,
+                            nextApproximateRunAt = nextApprox,
                             recentAppliedIds = recent,
                         ),
                     )
@@ -274,7 +351,7 @@ class WallpaperRotationWorker(
                             val settings = runCatching { settingsRepo.settingsFlow.first() }.getOrDefault(AppSettings())
                             RotationSchedule(
                                 playlistId = "default_amoled",
-                                enabled = true,
+                                enabled = false,
                                 paused = false,
                                 target = settings.preferredTarget,
                                 interval = com.example.domain.model.RotationInterval.DAILY,

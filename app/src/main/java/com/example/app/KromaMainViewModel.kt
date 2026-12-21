@@ -42,6 +42,7 @@ import com.example.platform.scheduling.WallpaperRotationWorker
 import com.example.platform.wallpaper.ApplyWallpaperResult
 import com.example.platform.widget.KromaWallpaperWidgetProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
@@ -49,11 +50,95 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+
+data class CollectionRotationPlan(
+    val playlist: RotationPlaylist,
+    val schedule: RotationSchedule,
+    val offlineReadyCount: Int,
+    val onlineOnlyCount: Int,
+    val shouldDisableAmoledOnly: Boolean,
+)
+
+object CollectionRotationPlanner {
+    fun playlistIdFor(collectionId: String): String = "col_$collectionId"
+
+    fun buildPlan(
+        collection: UserCollection,
+        items: List<Wallpaper>,
+        existingPlaylist: RotationPlaylist?,
+        existingSchedule: RotationSchedule?,
+        defaultTarget: WallpaperTarget,
+        defaultWifiOnly: Boolean,
+        currentAmoledOnly: Boolean,
+        distinctHomeAndLock: Boolean? = null,
+        nowMs: Long = System.currentTimeMillis(),
+        fileExists: (String) -> Boolean = { path -> File(path).exists() },
+    ): CollectionRotationPlan {
+        val imageItems = items.filter { it.mediaType == MediaType.IMAGE }.distinctBy { it.id }
+        val offlineReadyCount = imageItems.count { wp ->
+            val p = wp.localFilePath
+            !p.isNullOrBlank() && fileExists(p)
+        }
+        val onlineOnlyCount = imageItems.size - offlineReadyCount
+        val hasNonAmoled = imageItems.any { !RotationLogic.isAmoledCandidate(it) }
+        val playlistId = playlistIdFor(collection.id)
+
+        val playlist = RotationPlaylist(
+            id = playlistId,
+            title = collection.name.ifBlank { "Collection Rotation" },
+            isShuffle = existingPlaylist?.isShuffle ?: false,
+            itemIds = imageItems.map { it.id },
+            excludedIds = emptySet(),
+            createdAt = existingPlaylist?.createdAt ?: nowMs,
+        )
+
+        val resolvedDistinct = distinctHomeAndLock ?: existingSchedule?.distinctHomeAndLock ?: false
+        val resolvedTarget = if (resolvedDistinct) {
+            WallpaperTarget.BOTH
+        } else {
+            existingSchedule?.target ?: defaultTarget
+        }
+
+        val nextSchedule = (existingSchedule ?: RotationSchedule(
+            playlistId = playlistId,
+            enabled = false,
+            paused = false,
+            target = resolvedTarget,
+            interval = RotationInterval.DAILY,
+            wifiOnlyDownloads = defaultWifiOnly,
+            batterySavingOnly = true,
+            chargingOnly = false,
+            avoidRecentCount = if (resolvedDistinct) 4 else 3,
+            recentAppliedIds = emptyList(),
+            lastAppliedId = null,
+            lastAppliedAt = null,
+            nextApproximateRunAt = null,
+        )).copy(
+            playlistId = playlistId,
+            target = resolvedTarget,
+            distinctHomeAndLock = resolvedDistinct,
+            avoidRecentCount = if (resolvedDistinct) (existingSchedule?.avoidRecentCount ?: 4).coerceAtLeast(2) else existingSchedule?.avoidRecentCount ?: 3,
+            paused = false,
+        )
+
+        return CollectionRotationPlan(
+            playlist = playlist,
+            schedule = nextSchedule,
+            offlineReadyCount = offlineReadyCount,
+            onlineOnlyCount = onlineOnlyCount,
+            shouldDisableAmoledOnly = currentAmoledOnly && hasNonAmoled,
+        )
+    }
+}
 
 data class DiscoveryUiState(
     val dailyWallpaper: Wallpaper? = null,
@@ -80,6 +165,8 @@ data class DiscoveryUiState(
     val isDownloadingFitPreview: Boolean = false,
     val fitPreviewError: String? = null,
     val isApplyingWallpaper: Boolean = false,
+    val openCollectionId: String? = null,
+    val isDownloadingCollection: Boolean = false,
     val activeToast: String? = null,
 )
 
@@ -141,6 +228,16 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _ui = MutableStateFlow(DiscoveryUiState())
     val ui: StateFlow<DiscoveryUiState> = _ui.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val openCollectionMedia: StateFlow<List<Wallpaper>> = _ui
+        .map { it.openCollectionId }
+        .distinctUntilChanged()
+        .flatMapLatest { id ->
+            if (id.isNullOrBlank()) flowOf(emptyList())
+            else container.libraryRepository.observeCollectionMedia(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private var homeLoadJob: Job? = null
     private var exploreLoadJob: Job? = null
@@ -652,15 +749,140 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { container.libraryRepository.createCollection(name, desc) }
     }
 
+    fun openCollection(collectionId: String) {
+        _ui.update { it.copy(openCollectionId = collectionId) }
+    }
+
+    fun closeCollection() {
+        _ui.update { it.copy(openCollectionId = null) }
+    }
+
     fun deleteCollection(id: String) {
-        viewModelScope.launch { container.libraryRepository.deleteCollection(id) }
+        viewModelScope.launch {
+            container.libraryRepository.deleteCollection(id)
+            if (_ui.value.openCollectionId == id) {
+                _ui.update { it.copy(openCollectionId = null) }
+            }
+            val linkedPlaylistId = CollectionRotationPlanner.playlistIdFor(id)
+            if (playlists.value.any { it.id == linkedPlaylistId }) {
+                deletePlaylist(linkedPlaylistId)
+            }
+        }
     }
 
     fun addSelectedToCollection(collectionId: String) {
         val wp = _ui.value.selectedWallpaper ?: return
         viewModelScope.launch {
-            container.libraryRepository.addToCollection(collectionId, listOf(wp.id))
-            _ui.update { it.copy(statusMessage = "Added to collection.") }
+            container.libraryRepository.addWallpapersToCollection(collectionId, listOf(wp))
+            _ui.update { it.copy(statusMessage = "Added to collection.", activeToast = "Added \"${wp.title}\" to collection.") }
+        }
+    }
+
+    fun addWallpapersToCollection(collectionId: String, wallpapers: List<Wallpaper>) {
+        if (wallpapers.isEmpty()) return
+        viewModelScope.launch {
+            container.libraryRepository.addWallpapersToCollection(collectionId, wallpapers)
+            toast("Added ${wallpapers.size} wallpaper(s) to collection.")
+        }
+    }
+
+    fun removeFromCollection(collectionId: String, mediaId: String) {
+        viewModelScope.launch {
+            container.libraryRepository.removeFromCollection(collectionId, mediaId)
+            toast("Removed from collection.")
+        }
+    }
+
+    fun downloadCollectionForOffline(collectionId: String) {
+        if (_ui.value.isDownloadingCollection) return
+        viewModelScope.launch {
+            _ui.update { it.copy(isDownloadingCollection = true) }
+            try {
+                val items = container.libraryRepository.observeCollectionMedia(collectionId).first()
+                val pending = items.filter {
+                    it.mediaType == MediaType.IMAGE &&
+                        (it.localFilePath.isNullOrBlank() || !File(it.localFilePath).exists())
+                }
+                if (pending.isEmpty()) {
+                    toast("All collection images are already ready offline.")
+                    return@launch
+                }
+                var downloaded = 0
+                var failed = 0
+                pending.forEach { wp ->
+                    val detailed = container.discoveryRepository.getDetails(wp)
+                    val res = container.downloadManager.downloadWallpaper(detailed)
+                    if (res.isSuccess) downloaded++ else failed++
+                }
+                refreshStorageStats()
+                val msg = when {
+                    failed == 0 -> "Downloaded $downloaded wallpaper(s) for offline & auto-rotation."
+                    downloaded > 0 -> "Downloaded $downloaded wallpaper(s); $failed failed."
+                    else -> "Could not download collection wallpapers ($failed failed)."
+                }
+                toast(msg)
+            } finally {
+                _ui.update { it.copy(isDownloadingCollection = false) }
+            }
+        }
+    }
+
+    fun prepareCollectionForRotation(
+        collection: UserCollection,
+        distinctHomeAndLock: Boolean? = null,
+    ) {
+        viewModelScope.launch {
+            val items = container.libraryRepository.observeCollectionMedia(collection.id).first()
+            val playlistId = CollectionRotationPlanner.playlistIdFor(collection.id)
+            val existingPlaylist = container.database.playlistDao().getById(playlistId)?.toDomain()
+            val existingSchedule = container.database.playlistDao().getSchedule()?.toDomain()
+            val plan = CollectionRotationPlanner.buildPlan(
+                collection = collection,
+                items = items,
+                existingPlaylist = existingPlaylist,
+                existingSchedule = existingSchedule,
+                defaultTarget = settings.value.preferredTarget,
+                defaultWifiOnly = settings.value.wifiOnlyDownloads,
+                currentAmoledOnly = settings.value.rotationAmoledOnly,
+                distinctHomeAndLock = distinctHomeAndLock,
+            )
+            if (plan.shouldDisableAmoledOnly) {
+                container.settingsRepository.setRotationAmoledOnly(false)
+            }
+            val computedSchedule = plan.schedule.copy(
+                nextApproximateRunAt = if (plan.schedule.enabled && !plan.schedule.paused) {
+                    RotationLogic.calculateNextRunAt(
+                        nowMs = System.currentTimeMillis(),
+                        interval = plan.schedule.interval,
+                        windowStartHour = plan.schedule.scheduleWindowStartHour,
+                        windowEndHour = plan.schedule.scheduleWindowEndHour,
+                    )
+                } else {
+                    null
+                },
+            )
+            container.database.playlistDao().upsert(plan.playlist.toEntity())
+            container.database.playlistDao().upsertSchedule(computedSchedule.toEntity())
+            if (computedSchedule.enabled) {
+                RotationScheduler.scheduleOrUpdate(getApplication(), computedSchedule)
+            }
+            val note = buildString {
+                append("Loaded \"${collection.name}\"")
+                if (computedSchedule.distinctHomeAndLock) {
+                    append(" (Home ≠ Lock)")
+                }
+                if (plan.playlist.itemIds.isEmpty()) {
+                    append(" (empty album — add images first).")
+                } else {
+                    append(" (${plan.offlineReadyCount} ready offline")
+                    if (plan.onlineOnlyCount > 0) append(", ${plan.onlineOnlyCount} online-only")
+                    append(").")
+                }
+                if (plan.shouldDisableAmoledOnly) {
+                    append(" Turned off AMOLED-only filter to include all items.")
+                }
+            }
+            toast(note)
         }
     }
 
@@ -826,7 +1048,14 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
     fun advanceRotationNow() {
         viewModelScope.launch {
             val executor = WallpaperRotationWorker.createExecutor(getApplication(), useDefaultScheduleIfMissing = true)
-            when (val outcome = executor.execute(ignoreScheduleWindow = true, ignoreEnabledState = true, persistSchedule = false)) {
+            when (
+                val outcome = executor.execute(
+                    ignoreScheduleWindow = true,
+                    ignoreEnabledState = true,
+                    persistSchedule = false,
+                    persistRotationProgress = true,
+                )
+            ) {
                 is RotationExecutionOutcome.Applied -> {
                     refreshStorageStats()
                     toast("Rotated to \"${outcome.title}\".")

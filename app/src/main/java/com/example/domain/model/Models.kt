@@ -273,6 +273,9 @@ data class RotationSchedule(
     val nextApproximateRunAt: Long?,
     val scheduleWindowStartHour: Int = 0,
     val scheduleWindowEndHour: Int = 24,
+    val distinctHomeAndLock: Boolean = false,
+    val lastHomeAppliedId: String? = null,
+    val lastLockAppliedId: String? = null,
 )
 
 data class AppSettings(

@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.model.RotationInterval
 import com.example.domain.model.RotationPlaylist
 import com.example.domain.model.RotationSchedule
+import com.example.domain.model.UserCollection
 import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperTarget
 import com.example.domain.policy.RotationLogic
@@ -98,6 +99,9 @@ fun AutoRotationScreen(
     onAdvanceNow: () -> Unit,
     onTogglePause: () -> Unit,
     onBack: () -> Unit,
+    collections: List<UserCollection> = emptyList(),
+    onUseCollectionForRotation: (UserCollection) -> Unit = {},
+    onDownloadCollectionOffline: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onBack)
@@ -118,20 +122,35 @@ fun AutoRotationScreen(
     var playlistTitle by remember(currentPlaylist?.id) {
         mutableStateOf(currentPlaylist?.title ?: if (amoledOnly) "AMOLED Rotation" else "My Rotation Playlist")
     }
-    var orderedIds by remember(currentPlaylist?.id, localItems.size) {
+    val isCollectionPlaylist = currentPlaylist?.id?.startsWith("col_") == true
+    val linkedCollectionId = if (isCollectionPlaylist) currentPlaylist.id.removePrefix("col_") else null
+
+    var orderedIds by remember(currentPlaylist?.id, currentPlaylist?.itemIds, localItems.size) {
         val availableIds = localItems.map { it.id }.toSet()
         val existingOrdered = currentPlaylist?.itemIds?.filter { it in availableIds }.orEmpty()
-        val missing = localItems.map { it.id }.filter { it !in existingOrdered }
-        mutableStateOf((existingOrdered + missing).distinct())
+        if (currentPlaylist?.id?.startsWith("col_") == true) {
+            mutableStateOf(existingOrdered.distinct())
+        } else {
+            val missing = localItems.map { it.id }.filter { it !in existingOrdered }
+            mutableStateOf((existingOrdered + missing).distinct())
+        }
     }
     var excludedIds by remember(currentPlaylist?.id) {
         mutableStateOf(currentPlaylist?.excludedIds ?: emptySet())
     }
     var shuffle by remember(currentPlaylist?.id) { mutableStateOf(currentPlaylist?.isShuffle ?: true) }
+    val pendingCollectionDownloadCount = remember(currentPlaylist, localItems) {
+        if (!isCollectionPlaylist) 0
+        else {
+            val localIds = localItems.map { it.id }.toSet()
+            currentPlaylist.itemIds.count { it !in localIds }
+        }
+    }
 
     var enabled by remember(schedule) { mutableStateOf(schedule?.enabled ?: false) }
     var interval by remember(schedule) { mutableStateOf(schedule?.interval ?: RotationInterval.DAILY) }
     var target by remember(schedule) { mutableStateOf(schedule?.target ?: WallpaperTarget.BOTH) }
+    var distinctHomeAndLock by remember(schedule) { mutableStateOf(schedule?.distinctHomeAndLock ?: false) }
     var avoidRecentCount by remember(schedule) { mutableIntStateOf((schedule?.avoidRecentCount ?: 3).coerceIn(1, 20)) }
     var chargingOnly by remember(schedule) { mutableStateOf(schedule?.chargingOnly ?: false) }
     var batterySaving by remember(schedule) { mutableStateOf(schedule?.batterySavingOnly ?: true) }
@@ -272,7 +291,15 @@ fun AutoRotationScreen(
                     ) {
                         StatusMetric("Local pool", "${localItems.size}")
                         StatusMetric("AMOLED match", "$amoledCount", accent = true)
-                        StatusMetric("Mode", if (shuffle) "Shuffle" else "Sequential")
+                        StatusMetric(
+                            "Target",
+                            when {
+                                target == WallpaperTarget.BOTH && distinctHomeAndLock -> "Home ≠ Lock"
+                                target == WallpaperTarget.BOTH -> "Both"
+                                target == WallpaperTarget.HOME -> "Home"
+                                else -> "Lock"
+                            },
+                        )
                     }
 
                     schedule?.lastAppliedAt?.let { lastMs ->
@@ -411,6 +438,16 @@ fun AutoRotationScreen(
                                 modifier = Modifier.testTag("auto_rotation_target_${t.name}"),
                             )
                         }
+                    }
+
+                    if (target == WallpaperTarget.BOTH) {
+                        RotationSwitchRow(
+                            title = "Different images on Home & Lock",
+                            subtitle = "Picks two different images from the collection and avoids repeating the previous pair next interval.",
+                            checked = distinctHomeAndLock,
+                            testTag = "auto_rotation_distinct_home_lock_switch",
+                            onChange = { distinctHomeAndLock = it },
+                        )
                     }
                 }
             }
@@ -629,6 +666,45 @@ fun AutoRotationScreen(
                             modifier = Modifier.testTag("auto_rotation_mode_shuffle"),
                         )
                     }
+
+                    if (collections.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Use a Collection",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(collections, key = { "col_src_${it.id}" }) { col ->
+                                val colPlaylistId = "col_${col.id}"
+                                val selected = currentPlaylist?.id == colPlaylistId
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        onUseCollectionForRotation(col)
+                                        selectedPlaylistId = colPlaylistId
+                                    },
+                                    label = { Text("${col.name} (${col.itemCount})") },
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.testTag("auto_rotation_use_collection_${col.id}"),
+                                )
+                            }
+                        }
+                    }
+
+                    if (linkedCollectionId != null && pendingCollectionDownloadCount > 0) {
+                        OutlinedButton(
+                            onClick = { onDownloadCollectionOffline(linkedCollectionId) },
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("auto_rotation_download_collection_button"),
+                        ) {
+                            Text("Download $pendingCollectionDownloadCount online-only image(s) for rotation")
+                        }
+                    }
                 }
             }
 
@@ -696,7 +772,11 @@ fun AutoRotationScreen(
                 item {
                     KromaGlassCard {
                         Text(
-                            text = "No downloaded or imported images yet. Download wallpapers or turn on \"Auto-download AMOLED if pool empty\" so Kroma can cycle offline-ready images.",
+                            text = if (isCollectionPlaylist && pendingCollectionDownloadCount > 0) {
+                                "All $pendingCollectionDownloadCount image(s) in this collection are online-only. Tap \"Download\" above so Kroma can rotate them offline."
+                            } else {
+                                "No downloaded or imported images yet. Download wallpapers or turn on \"Auto-download AMOLED if pool empty\" so Kroma can cycle offline-ready images."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -712,14 +792,21 @@ fun AutoRotationScreen(
                             val wp = itemsById[itemId] ?: return@filter false
                             !amoledOnly || RotationLogic.isAmoledCandidate(wp) || itemId in (currentPlaylist?.itemIds.orEmpty())
                         }
+                        val preservedPendingIds = if (isCollectionPlaylist) {
+                            currentPlaylist.itemIds.filter { it !in itemsById }
+                        } else {
+                            emptyList()
+                        }
+                        val finalItemIds = (effectiveIds.ifEmpty { orderedIds } + preservedPendingIds).distinct()
                         val pl = RotationPlaylist(
                             id = currentPlaylist?.id ?: selectedPlaylistId,
                             title = playlistTitle.ifBlank { "My Rotation Playlist" },
                             isShuffle = shuffle,
-                            itemIds = effectiveIds.ifEmpty { orderedIds },
+                            itemIds = finalItemIds,
                             excludedIds = excludedIds,
                             createdAt = currentPlaylist?.createdAt ?: System.currentTimeMillis(),
                         )
+                        val effectiveDistinct = distinctHomeAndLock && target == WallpaperTarget.BOTH
                         val sch = RotationSchedule(
                             playlistId = pl.id,
                             enabled = enabled,
@@ -729,7 +816,7 @@ fun AutoRotationScreen(
                             wifiOnlyDownloads = wifiOnly,
                             batterySavingOnly = batterySaving,
                             chargingOnly = chargingOnly,
-                            avoidRecentCount = avoidRecentCount.coerceIn(1, 20),
+                            avoidRecentCount = if (effectiveDistinct) avoidRecentCount.coerceIn(2, 20) else avoidRecentCount.coerceIn(1, 20),
                             recentAppliedIds = schedule?.recentAppliedIds ?: emptyList(),
                             lastAppliedId = schedule?.lastAppliedId,
                             lastAppliedAt = schedule?.lastAppliedAt,
@@ -738,6 +825,9 @@ fun AutoRotationScreen(
                             } else null,
                             scheduleWindowStartHour = windowStart,
                             scheduleWindowEndHour = windowEnd,
+                            distinctHomeAndLock = effectiveDistinct,
+                            lastHomeAppliedId = schedule?.lastHomeAppliedId,
+                            lastLockAppliedId = schedule?.lastLockAppliedId,
                         )
                         onSave(pl, sch)
                     },

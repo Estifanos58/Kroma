@@ -58,6 +58,7 @@ import com.example.feature.detail.WallpaperDetailScreen
 import com.example.feature.detail.WallpaperFitPreviewScreen
 import com.example.feature.explore.ExploreScreen
 import com.example.feature.home.HomeScreen
+import com.example.feature.library.CollectionDetailScreen
 import com.example.feature.library.LibraryScreen
 import com.example.feature.onboarding.OnboardingScreen
 import com.example.feature.rotation.AutoRotationScreen
@@ -108,6 +109,7 @@ private fun KromaRootApp(
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val downloadedWallpapers by viewModel.downloadedWallpapers.collectAsStateWithLifecycle()
     val collections by viewModel.collections.collectAsStateWithLifecycle()
+    val openCollectionMedia by viewModel.openCollectionMedia.collectAsStateWithLifecycle()
     val recentlyViewed by viewModel.recentlyViewed.collectAsStateWithLifecycle()
     val recentlyApplied by viewModel.recentlyApplied.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
@@ -257,6 +259,38 @@ private fun KromaRootApp(
             onAdvanceNow = viewModel::advanceRotationNow,
             onTogglePause = viewModel::toggleRotationPause,
             onBack = { showAutoRotation = false },
+            collections = collections,
+            onUseCollectionForRotation = viewModel::prepareCollectionForRotation,
+            onDownloadCollectionOffline = viewModel::downloadCollectionForOffline,
+        )
+        return
+    }
+
+    val activeCollection = ui.openCollectionId?.let { id -> collections.firstOrNull { it.id == id } }
+    if (activeCollection != null) {
+        val addableCandidates = remember(favorites, downloadedWallpapers, localMedia) {
+            (favorites + downloadedWallpapers + localMedia.map { it.toWallpaper() }).distinctBy { it.id }
+        }
+        CollectionDetailScreen(
+            collection = activeCollection,
+            items = openCollectionMedia,
+            availableCandidates = addableCandidates,
+            rotationAmoledOnly = settings.rotationAmoledOnly,
+            isDownloadingAll = ui.isDownloadingCollection,
+            onBack = viewModel::closeCollection,
+            onWallpaperClick = viewModel::openWallpaper,
+            onPreviewAndSet = viewModel::openFitPreview,
+            onRemoveItem = { mediaId -> viewModel.removeFromCollection(activeCollection.id, mediaId) },
+            onAddItems = { chosen -> viewModel.addWallpapersToCollection(activeCollection.id, chosen) },
+            onDownloadAll = { viewModel.downloadCollectionForOffline(activeCollection.id) },
+            onRotateCollection = {
+                viewModel.prepareCollectionForRotation(activeCollection)
+                showAutoRotation = true
+            },
+            onRotateCollectionDistinct = {
+                viewModel.prepareCollectionForRotation(activeCollection, distinctHomeAndLock = true)
+                showAutoRotation = true
+            },
         )
         return
     }
@@ -380,6 +414,11 @@ private fun KromaRootApp(
                             onDeleteLocalMedia = viewModel::deleteLocalMedia,
                             onCreateCollection = viewModel::createCollection,
                             onDeleteCollection = viewModel::deleteCollection,
+                            onOpenCollection = { col -> viewModel.openCollection(col.id) },
+                            onRotateCollection = { col ->
+                                viewModel.prepareCollectionForRotation(col)
+                                showAutoRotation = true
+                            },
                             onExportCollectionsToUri = viewModel::exportCollectionsToUri,
                             onRestoreCollectionsFromUri = viewModel::restoreCollectionsFromUri,
                             onSavePlaylistAndSchedule = viewModel::savePlaylistAndSchedule,

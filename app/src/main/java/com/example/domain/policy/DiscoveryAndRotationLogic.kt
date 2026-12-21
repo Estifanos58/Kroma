@@ -203,6 +203,102 @@ object RotationLogic {
         }
     }
 
+    data class WallpaperPair(val homeId: String, val lockId: String)
+
+    /**
+     * Picks distinct Home and Lock screen wallpaper IDs from the eligible playlist items.
+     * Guarantees that neither image from the immediately previous interval reappears when
+     * at least 4 eligible images exist, rotates through the unseen image on 3-image pools,
+     * and swaps Home/Lock on 2-image pools so neither screen keeps the same image.
+     */
+    fun pickNextPair(
+        playlist: RotationPlaylist,
+        schedule: RotationSchedule,
+        random: Random = Random.Default,
+    ): WallpaperPair? {
+        val eligible = playlist.itemIds.filter { it !in playlist.excludedIds }.distinct()
+        if (eligible.isEmpty()) return null
+        if (eligible.size == 1) return WallpaperPair(eligible[0], eligible[0])
+
+        val prevHome = schedule.lastHomeAppliedId
+        val prevLock = schedule.lastLockAppliedId
+        val prevPair = setOfNotNull(prevHome, prevLock).ifEmpty { setOfNotNull(schedule.lastAppliedId) }
+
+        if (eligible.size == 2) {
+            val a = eligible[0]
+            val b = eligible[1]
+            return if (prevHome == a && prevLock == b) {
+                WallpaperPair(b, a)
+            } else {
+                WallpaperPair(a, b)
+            }
+        }
+
+        val recentWindow = schedule.avoidRecentCount.coerceAtLeast(2).coerceAtMost(eligible.size)
+        val recentSet = schedule.recentAppliedIds.takeLast(recentWindow).toSet()
+
+        fun orderedFromLast(candidates: List<String>): List<String> {
+            val anchorId = prevLock ?: prevHome ?: schedule.lastAppliedId
+            val anchorIdx = eligible.indexOf(anchorId)
+            if (anchorIdx == -1) return candidates
+            val candidateSet = candidates.toSet()
+            return buildList {
+                for (offset in 1..eligible.size) {
+                    val item = eligible[(anchorIdx + offset) % eligible.size]
+                    if (item in candidateSet) add(item)
+                }
+            }
+        }
+
+        val freshPool = eligible.filter { it !in recentSet && it !in prevPair }
+        val nonPrevPool = eligible.filter { it !in prevPair }
+
+        if (freshPool.size >= 2) {
+            return if (playlist.isShuffle) {
+                val home = freshPool[random.nextInt(freshPool.size)]
+                val lockCandidates = freshPool.filter { it != home }
+                WallpaperPair(home, lockCandidates[random.nextInt(lockCandidates.size)])
+            } else {
+                val ordered = orderedFromLast(freshPool)
+                WallpaperPair(ordered[0], ordered[1])
+            }
+        }
+
+        // For 4+ item pools when avoidRecentCount exceeds remaining unseen items, strictly exclude prevPair first.
+        if (nonPrevPool.size >= 2) {
+            val homeCandidates = freshPool.ifEmpty { nonPrevPool }
+            val home = if (playlist.isShuffle) {
+                homeCandidates[random.nextInt(homeCandidates.size)]
+            } else {
+                orderedFromLast(homeCandidates).first()
+            }
+            val lockFresh = freshPool.filter { it != home }
+            val lockPool = lockFresh.ifEmpty { nonPrevPool.filter { it != home } }
+            val lock = if (playlist.isShuffle) {
+                lockPool[random.nextInt(lockPool.size)]
+            } else {
+                orderedFromLast(lockPool).first()
+            }
+            return WallpaperPair(home, lock)
+        }
+
+        // 3-item pool: always put the unseen item on Home and pick a different image not previously on Lock.
+        val unseen = nonPrevPool.ifEmpty { eligible.filter { it != prevHome } }
+        val home = if (playlist.isShuffle) {
+            unseen[random.nextInt(unseen.size)]
+        } else {
+            orderedFromLast(unseen).first()
+        }
+        val lockCandidates = eligible.filter { it != home && it != prevLock }
+            .ifEmpty { eligible.filter { it != home } }
+        val lock = if (playlist.isShuffle) {
+            lockCandidates[random.nextInt(lockCandidates.size)]
+        } else {
+            orderedFromLast(lockCandidates).first()
+        }
+        return WallpaperPair(home, lock)
+    }
+
     fun isWithinScheduleWindow(hourOfDay: Int, startHour: Int, endHour: Int): Boolean {
         val hour = hourOfDay.coerceIn(0, 23)
         if (startHour <= 0 && endHour >= 24) return true

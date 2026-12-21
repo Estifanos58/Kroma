@@ -30,6 +30,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoMode
+import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
@@ -71,7 +73,9 @@ import com.example.domain.model.Wallpaper
 import com.example.domain.model.formatBytes
 import com.example.ui.components.EmptyGalleryState
 import com.example.ui.components.KromaAmbientBackdrop
+import com.example.ui.components.KromaArtworkImage
 import com.example.ui.components.WallpaperGridCard
+import androidx.compose.foundation.background
 import java.io.File
 
 @Composable
@@ -95,6 +99,8 @@ fun LibraryScreen(
     onDeleteLocalMedia: (LocalMedia) -> Unit,
     onCreateCollection: (String, String) -> Unit,
     onDeleteCollection: (String) -> Unit,
+    onOpenCollection: (UserCollection) -> Unit = {},
+    onRotateCollection: (UserCollection) -> Unit = {},
     onExportCollectionsToUri: (Uri) -> Unit,
     onRestoreCollectionsFromUri: (Uri) -> Unit,
     onSavePlaylistAndSchedule: (RotationPlaylist, RotationSchedule) -> Unit,
@@ -371,15 +377,79 @@ fun LibraryScreen(
                                     shape = RoundedCornerShape(20.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
                                     border = BorderStroke(0.65.dp, Color.White.copy(alpha = 0.10f)),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .clickable { onOpenCollection(col) }
+                                        .testTag("collection_card_${col.id}"),
                                 ) {
-                                    Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(col.name, style = MaterialTheme.typography.titleMedium)
-                                            Text("${col.itemCount} items · ${col.description.ifBlank { "Private album" }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (!col.coverUri.isNullOrBlank()) {
+                                            KromaArtworkImage(
+                                                model = col.coverUri,
+                                                contentDescription = col.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(56.dp)
+                                                    .clip(RoundedCornerShape(14.dp)),
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(56.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CollectionsBookmark,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
                                         }
-                                        IconButton(onClick = { onDeleteCollection(col.id) }) {
-                                            Icon(Icons.Rounded.Delete, contentDescription = "Delete collection")
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                text = col.name,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${col.itemCount} item${if (col.itemCount == 1) "" else "s"} · ${col.description.ifBlank { "Private album" }}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = if (col.itemCount > 0) "Tap to view, set, or rotate" else "Tap to add images",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onRotateCollection(col) },
+                                            modifier = Modifier.testTag("collection_rotate_${col.id}"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.AutoMode,
+                                                contentDescription = "Configure rotation for ${col.name}",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDeleteCollection(col.id) },
+                                            modifier = Modifier.testTag("collection_delete_${col.id}"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Delete,
+                                                contentDescription = "Delete collection",
+                                            )
                                         }
                                     }
                                 }
