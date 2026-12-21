@@ -1,0 +1,413 @@
+package com.example.feature.settings
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoMode
+import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.MotionPhotosOn
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
+import com.example.domain.model.AppSettings
+import com.example.domain.model.DownloadQuality
+import com.example.domain.model.GridDensity
+import com.example.domain.model.RotationInterval
+import com.example.domain.model.RotationSchedule
+import com.example.domain.model.ThemeMode
+import com.example.domain.model.WallpaperTarget
+import com.example.domain.model.formatBytes
+import com.example.ui.components.KromaAmbientBackdrop
+import com.example.ui.components.KromaGlassCard
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    settings: AppSettings,
+    schedule: RotationSchedule?,
+    cacheBytes: Long,
+    managedStorageBytes: Long,
+    communityConfigured: Boolean,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onSetDynamicColor: (Boolean) -> Unit,
+    onSetGridDensity: (GridDensity) -> Unit,
+    onSetDownloadQuality: (DownloadQuality) -> Unit,
+    onSetWifiOnly: (Boolean) -> Unit,
+    onSetPreferredTarget: (WallpaperTarget) -> Unit,
+    onQuickSetAmoledRotation: (Boolean, RotationInterval) -> Unit,
+    onSetRotationAmoledOnly: (Boolean) -> Unit,
+    onSetRotationAutoFetchAmoled: (Boolean) -> Unit,
+    onOpenAutoChanger: () -> Unit,
+    onSetNotificationDownloads: (Boolean) -> Unit,
+    onSetNotificationDaily: (Boolean) -> Unit,
+    onSetNotificationRotation: (Boolean) -> Unit,
+    onSetQuietHours: (Boolean, Int, Int) -> Unit,
+    onSetParallax: (Boolean, Float, Boolean) -> Unit,
+    onClearCache: () -> Unit,
+    onOpenCommunity: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var activeLegalDialog by remember { mutableStateOf<String?>(null) }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = { granted ->
+            if (granted) onSetNotificationDaily(true)
+        },
+    )
+
+    KromaAmbientBackdrop(modifier = modifier) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                Column(
+                    modifier = Modifier.statusBarsPadding().padding(horizontal = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        text = "Appearance, AMOLED rotation, storage & privacy",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            // Appearance
+            item {
+                SettingsCard("Appearance & Layout", Icons.Rounded.Palette) {
+                    Text("Theme", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ThemeMode.entries.forEach { mode ->
+                            SettingsPillChip(
+                                selected = settings.themeMode == mode,
+                                label = mode.label,
+                                onClick = { onSetThemeMode(mode) },
+                                modifier = Modifier.testTag("theme_chip_${mode.name}"),
+                            )
+                        }
+                    }
+                    SettingsSwitch("Material You dynamic color", "Uses wallpaper palette on Android 12+", settings.dynamicColor, onSetDynamicColor)
+                    Text("Gallery grid density", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GridDensity.entries.forEach { d ->
+                            SettingsPillChip(
+                                selected = settings.gridDensity == d,
+                                label = d.label,
+                                onClick = { onSetGridDensity(d) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Automatic AMOLED Rotation
+            item {
+                val rotationEnabled = schedule?.enabled == true && !schedule.paused
+                val activeInterval = schedule?.interval ?: RotationInterval.DAILY
+                val fmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+                SettingsCard("Automatic AMOLED Rotation", Icons.Rounded.AutoMode) {
+                    SettingsSwitch(
+                        "Auto-rotate wallpapers",
+                        "Uses WorkManager (approx. timing, no exact-alarm permission)",
+                        rotationEnabled,
+                    ) { enabled ->
+                        val chosenInterval = if (activeInterval == RotationInterval.ONE_HOUR) {
+                            RotationInterval.ONE_HOUR
+                        } else {
+                            RotationInterval.DAILY
+                        }
+                        onQuickSetAmoledRotation(enabled, chosenInterval)
+                    }
+                    Text("Frequency", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(RotationInterval.ONE_HOUR, RotationInterval.DAILY).forEach { interval ->
+                            SettingsPillChip(
+                                selected = activeInterval == interval,
+                                label = interval.label,
+                                onClick = { onQuickSetAmoledRotation(true, interval) },
+                                modifier = Modifier.testTag("settings_rotation_${interval.name}"),
+                            )
+                        }
+                    }
+                    SettingsSwitch(
+                        "AMOLED / Dark wallpapers only",
+                        "Matches true-black and low-luminance wallpapers",
+                        settings.rotationAmoledOnly,
+                        onSetRotationAmoledOnly,
+                    )
+                    SettingsSwitch(
+                        "Auto-download AMOLED if pool is empty",
+                        "Respects Wi-Fi only download preference",
+                        settings.rotationAutoFetchAmoled,
+                        onSetRotationAutoFetchAmoled,
+                    )
+                    schedule?.nextApproximateRunAt?.takeIf { rotationEnabled }?.let { nextMs ->
+                        Text(
+                            "Next approx. switch: ${fmt.format(Date(nextMs))}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAutoChanger,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("open_auto_changer_button"),
+                    ) {
+                        Text("Manage Playlist & Schedule")
+                    }
+                }
+            }
+
+            // Media & Storage
+            item {
+                SettingsCard("Media, Downloads & Storage", Icons.Rounded.Storage) {
+                    Text("Default download quality", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DownloadQuality.entries.forEach { q ->
+                            SettingsPillChip(
+                                selected = settings.defaultDownloadQuality == q,
+                                label = q.label,
+                                onClick = { onSetDownloadQuality(q) },
+                            )
+                        }
+                    }
+                    Text("Preferred wallpaper target", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        WallpaperTarget.entries.forEach { t ->
+                            SettingsPillChip(
+                                selected = settings.preferredTarget == t,
+                                label = t.name.lowercase().replaceFirstChar { it.uppercase() },
+                                onClick = { onSetPreferredTarget(t) },
+                            )
+                        }
+                    }
+                    SettingsSwitch("Wi-Fi only downloads", "Protects mobile data on large files and videos", settings.wifiOnlyDownloads, onSetWifiOnly)
+                    Text("Managed imports & downloads: ${formatBytes(managedStorageBytes)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Disposable thumbnail cache: ${formatBytes(cacheBytes)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedButton(
+                        onClick = onClearCache,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("clear_cache_button"),
+                    ) {
+                        Text("Clear Disposable Cache Only")
+                    }
+                }
+            }
+
+            // Live & Parallax Controls
+            item {
+                SettingsCard("Live & Parallax Motion", Icons.Rounded.MotionPhotosOn) {
+                    SettingsSwitch("Enable parallax depth", "Gentle tilt/scroll effect on still live wallpapers", settings.parallaxEnabled) {
+                        onSetParallax(it, settings.parallaxIntensity, settings.parallaxBatterySaver)
+                    }
+                    SettingsSwitch("Battery-saving mode", "Disables accelerometer sensor when active", settings.parallaxBatterySaver) {
+                        onSetParallax(settings.parallaxEnabled, settings.parallaxIntensity, it)
+                    }
+                    Text("Parallax intensity: ${(settings.parallaxIntensity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                    Slider(
+                        value = settings.parallaxIntensity,
+                        onValueChange = { onSetParallax(settings.parallaxEnabled, it, settings.parallaxBatterySaver) },
+                        valueRange = 0f..1f,
+                    )
+                }
+            }
+
+            // Notifications & Quiet Hours
+            item {
+                SettingsCard("Notifications & Quiet Hours", Icons.Rounded.Notifications) {
+                    SettingsSwitch("Download alerts", "Complete & failure updates", settings.notificationsDownloads, onSetNotificationDownloads)
+                    SettingsSwitch("Auto-changer updates", "Alerts when playlist rotates", settings.notificationsRotation, onSetNotificationRotation)
+                    SettingsSwitch("Daily wallpaper reminder", "Optional discovery prompt (off by default)", settings.notificationsDaily) { enabled ->
+                        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            onSetNotificationDaily(enabled)
+                        }
+                    }
+                    SettingsSwitch("Quiet hours (${settings.quietHoursStart}:00 – ${settings.quietHoursEnd}:00)", "Suppresses non-urgent alerts overnight", settings.quietHoursEnabled) {
+                        onSetQuietHours(it, settings.quietHoursStart, settings.quietHoursEnd)
+                    }
+                }
+            }
+
+            // Sources & Community status
+            item {
+                SettingsCard("Open-Media Sources & Backend", Icons.Rounded.CloudQueue) {
+                    StatusRow("Openverse (Images)", "Live · Keyless")
+                    StatusRow("Wikimedia Commons (Images/Video)", "Live · Keyless")
+                    StatusRow("NASA Images & Video Library", "Live · Keyless")
+                    StatusRow("Smithsonian Open Access", if (BuildConfig.SMITHSONIAN_API_KEY.isNotBlank()) "Configured" else "Optional key unset")
+                    StatusRow("Europeana API", if (BuildConfig.EUROPEANA_API_KEY.isNotBlank()) "Configured" else "Optional key unset")
+                    StatusRow("Community Backend", if (communityConfigured) "Configured" else "Optional (unconfigured)")
+                    OutlinedButton(
+                        onClick = onOpenCommunity,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) {
+                        Text("Open Community & Moderation")
+                    }
+                }
+            }
+
+            // Privacy, Legal & About
+            item {
+                SettingsCard("Privacy, Terms & About Kroma", Icons.Rounded.Shield) {
+                    Text("Kroma v1.0.0 · Free & local-first · No ads or tracking SDKs.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("AI wallpaper generation is deferred to a future release.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                    Spacer(Modifier.height(4.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { activeLegalDialog = "privacy" }) { Text("Privacy Policy") }
+                        TextButton(onClick = { activeLegalDialog = "terms" }) { Text("Terms & Upload Policy") }
+                        TextButton(onClick = { activeLegalDialog = "licenses" }) { Text("Open Source & Media Rights") }
+                        TextButton(onClick = { activeLegalDialog = "takedown" }) { Text("Copyright / Takedown") }
+                    }
+                }
+            }
+        }
+    }
+
+    activeLegalDialog?.let { topic ->
+        val (title, body) = when (topic) {
+            "privacy" -> "Privacy Policy" to "All favorites, collections, imports, edits, and schedules stay locally on your device. External search queries are sent only to selected open-media providers (Openverse, Wikimedia Commons, NASA) without any account identity. Kroma includes no behavioral tracking or ad SDKs. Exported JPEG derivatives strip GPS EXIF metadata by default."
+            "terms" -> "Terms & Upload Policy" to "Personal imports stay private on your device. Optional community publishing requires voluntary sign-in, rights confirmation, and moderation approval before appearing publicly. Illegal, exploitative, hateful, violent extremist, or infringing content is strictly prohibited. You may report content, block users, or delete your own submissions."
+            "licenses" -> "Open Source & Media Rights" to "Kroma enforces an allow-list for external media: Public Domain, CC0, CC BY, and CC BY-SA (with explicit attribution & ShareAlike notices). Non-commercial (NC), No-Derivatives (ND), and unknown-rights items are excluded by default. Unapproved APIs (Pexels, Unsplash, Pixabay) and scraping are never used."
+            else -> "Copyright & Takedown" to "To request removal of an item or report a rights issue, use the in-app Report button on any wallpaper detail screen. Reports create a traceable moderation record. For external third-party media, please also contact the original source archive linked on the wallpaper's provenance card."
+        }
+        AlertDialog(
+            onDismissRequest = { activeLegalDialog = null },
+            title = { Text(title) },
+            text = { Text(body, style = MaterialTheme.typography.bodySmall) },
+            confirmButton = { Button(onClick = { activeLegalDialog = null }) { Text("Done") } },
+        )
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    title: String,
+    icon: ImageVector,
+    content: @Composable () -> Unit,
+) {
+    KromaGlassCard {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(19.dp),
+            )
+            Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+        }
+        content()
+    }
+}
+
+@Composable
+private fun SettingsPillChip(
+    selected: Boolean,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label) },
+        shape = RoundedCornerShape(999.dp),
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+            selectedLabelColor = MaterialTheme.colorScheme.primary,
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = Color.White.copy(alpha = 0.12f),
+            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+        ),
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun SettingsSwitch(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun StatusRow(label: String, status: String) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, style = MaterialTheme.typography.bodySmall)
+        Text(status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+    }
+}

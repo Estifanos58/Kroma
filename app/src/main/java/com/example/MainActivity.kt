@@ -1,0 +1,369 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CollectionsBookmark
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.CollectionsBookmark
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.app.KromaMainViewModel
+import com.example.data.local.toWallpaper
+import com.example.feature.community.CommunityScreen
+import com.example.feature.detail.WallpaperDetailScreen
+import com.example.feature.detail.WallpaperFitPreviewScreen
+import com.example.feature.explore.ExploreScreen
+import com.example.feature.home.HomeScreen
+import com.example.feature.library.LibraryScreen
+import com.example.feature.onboarding.OnboardingScreen
+import com.example.feature.settings.SettingsScreen
+import com.example.feature.studio.StudioScreen
+import com.example.feature.studio.WallpaperEditorScreen
+import com.example.ui.components.FloatingNavItem
+import com.example.ui.components.KromaFloatingNavBar
+import com.example.ui.theme.KromaTheme
+
+private val kromaTabs = listOf(
+    FloatingNavItem("Home", Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
+    FloatingNavItem("Explore", Icons.Filled.Explore, Icons.Outlined.Explore, "nav_explore"),
+    FloatingNavItem("Studio", Icons.Filled.Palette, Icons.Outlined.Palette, "nav_studio"),
+    FloatingNavItem("Library", Icons.Filled.CollectionsBookmark, Icons.Outlined.CollectionsBookmark, "nav_library"),
+    FloatingNavItem("Settings", Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings"),
+)
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: KromaMainViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val shortcutTarget = intent?.getStringExtra("kroma_shortcut")
+        setContent {
+            val settings by viewModel.settings.collectAsStateWithLifecycle()
+            KromaTheme(
+                themeMode = settings.themeMode,
+                dynamicColor = settings.dynamicColor,
+            ) {
+                KromaRootApp(viewModel = viewModel, shortcutTarget = shortcutTarget)
+            }
+        }
+    }
+}
+
+@Composable
+private fun KromaRootApp(
+    viewModel: KromaMainViewModel,
+    shortcutTarget: String?,
+) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val ui by viewModel.ui.collectAsStateWithLifecycle()
+    val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
+    val favorites by viewModel.favoriteWallpapers.collectAsStateWithLifecycle()
+    val localMedia by viewModel.localMedia.collectAsStateWithLifecycle()
+    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+    val downloadedWallpapers by viewModel.downloadedWallpapers.collectAsStateWithLifecycle()
+    val collections by viewModel.collections.collectAsStateWithLifecycle()
+    val recentlyViewed by viewModel.recentlyViewed.collectAsStateWithLifecycle()
+    val recentlyApplied by viewModel.recentlyApplied.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val schedule by viewModel.schedule.collectAsStateWithLifecycle()
+    val blockedUsers by viewModel.blockedUsers.collectAsStateWithLifecycle()
+    val reports by viewModel.reports.collectAsStateWithLifecycle()
+
+    var currentTab by remember { mutableIntStateOf(0) }
+    var libraryInitialTab by remember { mutableIntStateOf(0) }
+    var showCommunity by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(shortcutTarget) {
+        when (shortcutTarget) {
+            "favorites" -> { currentTab = 3; libraryInitialTab = 0 }
+            "random" -> viewModel.openRandomWallpaper()
+            "import" -> currentTab = 2
+        }
+    }
+
+    LaunchedEffect(ui.activeToast) {
+        ui.activeToast?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.clearToast()
+        }
+    }
+
+    if (!settings.onboardingCompleted) {
+        OnboardingScreen(onFinish = viewModel::completeOnboarding)
+        return
+    }
+
+    // Full-screen exact WYSIWYG phone-aspect-ratio wallpaper fit preview (shown BEFORE setting any wallpaper)
+    val fitWp = ui.fitPreviewWallpaper
+    if (fitWp != null) {
+        val (screenW, screenH) = remember { viewModel.getRealScreenSizePx() }
+        WallpaperFitPreviewScreen(
+            wallpaper = fitWp,
+            screenWidthPx = screenW,
+            screenHeightPx = screenH,
+            isApplying = ui.isApplyingWallpaper,
+            statusMessage = ui.statusMessage,
+            onBack = viewModel::closeFitPreview,
+            onConfirmApply = viewModel::applySelectedStatic,
+        )
+        return
+    }
+
+    // Full-screen modals (Editor, Detail, Community)
+    val editingTarget = ui.editingTarget
+    if (editingTarget != null) {
+        WallpaperEditorScreen(
+            sourceFile = editingTarget.first,
+            title = editingTarget.second.title,
+            onBack = viewModel::closeEditor,
+            onExport = viewModel::exportEdit,
+        )
+        return
+    }
+
+    val selectedWp = ui.selectedWallpaper
+    if (selectedWp != null) {
+        WallpaperDetailScreen(
+            wallpaper = selectedWp,
+            isFavorite = selectedWp.id in favoriteIds,
+            downloadProgress = ui.downloadProgress,
+            similarItems = viewModel.getSimilarWallpapers(selectedWp),
+            collections = collections,
+            statusMessage = ui.statusMessage,
+            onBack = viewModel::closeDetail,
+            onToggleFavorite = { viewModel.toggleFavorite(selectedWp) },
+            onDownload = viewModel::downloadSelectedWallpaper,
+            onSaveToGallery = viewModel::saveSelectedToGallery,
+            onShare = viewModel::shareSelected,
+            onEdit = { viewModel.openEditorForWallpaper(selectedWp) },
+            onOpenFitPreview = { viewModel.openFitPreview(selectedWp) },
+            onPrepareLiveWallpaper = viewModel::prepareLiveWallpaper,
+            onAddToCollection = viewModel::addSelectedToCollection,
+            onReport = { reason, details ->
+                viewModel.submitReport(selectedWp.id, "wallpaper", reason, details)
+            },
+            onSelectSimilar = viewModel::openWallpaper,
+        )
+        return
+    }
+
+    if (showCommunity) {
+        CommunityScreen(
+            isBackendConfigured = viewModel.isBackendConfigured,
+            quota = viewModel.getUploadQuota(),
+            posts = ui.communityPosts,
+            blockedUsers = blockedUsers,
+            reports = reports,
+            termsAccepted = settings.termsAcceptedVersion == "1.0",
+            onAcceptTerms = viewModel::acceptTerms,
+            onSubmitReport = viewModel::submitReport,
+            onUnblockUser = viewModel::unblockUser,
+            onBack = { showCommunity = false },
+        )
+        return
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useRail = maxWidth >= 600.dp
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (useRail) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .statusBarsPadding()
+                            .navigationBarsPadding(),
+                    ) {
+                        kromaTabs.forEachIndexed { idx, tab ->
+                            val selected = currentTab == idx
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { currentTab = idx },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = tab.label,
+                                    )
+                                },
+                                label = { Text(tab.label) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                ),
+                                modifier = Modifier.testTag(tab.tag),
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    when (currentTab) {
+                        0 -> HomeScreen(
+                            dailyWallpaper = ui.dailyWallpaper,
+                            featured = ui.featured,
+                            latest = ui.latest,
+                            spaceFeed = ui.spaceFeed,
+                            isLoading = ui.isHomeLoading,
+                            issues = ui.homeIssues,
+                            favoriteIds = favoriteIds,
+                            onRefresh = viewModel::loadHomeFeeds,
+                            onRandomClick = viewModel::openRandomWallpaper,
+                            onCommunityClick = { showCommunity = true },
+                            onCategoryClick = { cat ->
+                                viewModel.selectCategoryForExplore(cat)
+                                currentTab = 1
+                            },
+                            onWallpaperClick = viewModel::openWallpaper,
+                            onPreviewAndSet = viewModel::openFitPreview,
+                            onToggleFavorite = viewModel::toggleFavorite,
+                        )
+                        1 -> ExploreScreen(
+                            query = ui.exploreQuery,
+                            results = ui.exploreResults,
+                            isLoading = ui.isExploreLoading,
+                            hasMore = ui.exploreHasMore,
+                            issues = ui.exploreIssues,
+                            gridDensity = settings.gridDensity,
+                            favoriteIds = favoriteIds,
+                            onQueryChange = viewModel::updateExploreQuery,
+                            onSearch = { viewModel.runExploreSearch(reset = true) },
+                            onLoadMore = { viewModel.runExploreSearch(reset = false) },
+                            onWallpaperClick = viewModel::openWallpaper,
+                            onToggleFavorite = viewModel::toggleFavorite,
+                        )
+                        2 -> StudioScreen(
+                            localMedia = localMedia,
+                            parallaxIntensity = settings.parallaxIntensity,
+                            parallaxBatterySaver = settings.parallaxBatterySaver,
+                            isCommunityEnabled = viewModel.isCommunityUploadsEnabled,
+                            onImportUris = viewModel::importLocalUris,
+                            onOpenEditor = { item -> viewModel.openEditorForWallpaper(item.toWallpaper()) },
+                            onOpenCommunityUpload = { showCommunity = true },
+                            onApplyParallax = viewModel::prepareLiveWallpaper,
+                        )
+                        3 -> LibraryScreen(
+                            favorites = favorites,
+                            downloads = downloads,
+                            downloadedWallpapers = downloadedWallpapers,
+                            localMedia = localMedia,
+                            collections = collections,
+                            recentlyViewed = recentlyViewed,
+                            recentlyApplied = recentlyApplied,
+                            playlists = playlists,
+                            schedule = schedule,
+                            rotationAmoledOnly = settings.rotationAmoledOnly,
+                            rotationAutoFetchAmoled = settings.rotationAutoFetchAmoled,
+                            favoriteIds = favoriteIds,
+                            onImportUris = viewModel::importLocalUris,
+                            onWallpaperClick = viewModel::openWallpaper,
+                            onToggleFavorite = viewModel::toggleFavorite,
+                            onRemoveDownload = viewModel::removeDownload,
+                            onDeleteLocalMedia = viewModel::deleteLocalMedia,
+                            onCreateCollection = viewModel::createCollection,
+                            onDeleteCollection = viewModel::deleteCollection,
+                            onExportCollectionsJson = viewModel::exportCollectionsJson,
+                            onSavePlaylistAndSchedule = viewModel::savePlaylistAndSchedule,
+                            onSetRotationAmoledOnly = viewModel::setRotationAmoledOnly,
+                            onSetRotationAutoFetchAmoled = viewModel::setRotationAutoFetchAmoled,
+                            onAdvanceRotationNow = viewModel::advanceRotationNow,
+                            onToggleRotationPause = viewModel::toggleRotationPause,
+                            initialTab = libraryInitialTab,
+                        )
+                        4 -> SettingsScreen(
+                            settings = settings,
+                            schedule = schedule,
+                            cacheBytes = ui.cacheBytes,
+                            managedStorageBytes = ui.managedStorageBytes,
+                            communityConfigured = viewModel.isBackendConfigured,
+                            onSetThemeMode = viewModel::setThemeMode,
+                            onSetDynamicColor = viewModel::setDynamicColor,
+                            onSetGridDensity = viewModel::setGridDensity,
+                            onSetDownloadQuality = viewModel::setDownloadQuality,
+                            onSetWifiOnly = viewModel::setWifiOnly,
+                            onSetPreferredTarget = viewModel::setPreferredTarget,
+                            onQuickSetAmoledRotation = viewModel::quickSetAmoledRotation,
+                            onSetRotationAmoledOnly = viewModel::setRotationAmoledOnly,
+                            onSetRotationAutoFetchAmoled = viewModel::setRotationAutoFetchAmoled,
+                            onOpenAutoChanger = {
+                                libraryInitialTab = 5
+                                currentTab = 3
+                            },
+                            onSetNotificationDownloads = viewModel::setNotificationDownloads,
+                            onSetNotificationDaily = viewModel::setNotificationDaily,
+                            onSetNotificationRotation = viewModel::setNotificationRotation,
+                            onSetQuietHours = viewModel::setQuietHours,
+                            onSetParallax = viewModel::setParallax,
+                            onClearCache = viewModel::clearCache,
+                            onOpenCommunity = { showCommunity = true },
+                        )
+                    }
+
+                    // Snackbar positioned cleanly above floating pill nav bar
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = if (useRail) 16.dp else 84.dp, start = 16.dp, end = 16.dp),
+                    )
+
+                    // Floating obsidian pill bottom navigation bar on handheld screens
+                    if (!useRail) {
+                        KromaFloatingNavBar(
+                            items = kromaTabs,
+                            selectedIndex = currentTab,
+                            onSelect = { currentTab = it },
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

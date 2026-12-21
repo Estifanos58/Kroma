@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="shortcut_favorites"
+        android:enabled="true"
+        android:icon="@android:drawable/btn_star_big_on"
+        android:shortcutShortLabel="@string/shortcut_favorites_short"
+        android:shortcutLongLabel="@string/shortcut_favorites_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.kroma.vqnzxk"
+            android:targetClass="com.example.MainActivity">
+            <extra android:name="kroma_shortcut" android:value="favorites" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="shortcut_random"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_rotate"
+        android:shortcutShortLabel="@string/shortcut_random_short"
+        android:shortcutLongLabel="@string/shortcut_random_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.kroma.vqnzxk"
+            android:targetClass="com.example.MainActivity">
+            <extra android:name="kroma_shortcut" android:value="random" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="shortcut_import"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_add"
+        android:shortcutShortLabel="@string/shortcut_import_short"
+        android:shortcutLongLabel="@string/shortcut_import_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.kroma.vqnzxk"
+            android:targetClass="com.example.MainActivity">
+            <extra android:name="kroma_shortcut" android:value="import" />
+        </intent>
+    </shortcut>
+</shortcuts>

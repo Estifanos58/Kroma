@@ -1,0 +1,173 @@
+package com.example.core.database
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface WallpaperDao {
+    @Query("SELECT * FROM wallpapers ORDER BY retrievedAt DESC")
+    fun observeAll(): Flow<List<WallpaperEntity>>
+
+    @Query("SELECT * FROM wallpapers WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): WallpaperEntity?
+
+    @Query("SELECT * FROM wallpapers WHERE id IN (:ids)")
+    suspend fun getByIds(ids: List<String>): List<WallpaperEntity>
+
+    @Query("SELECT * FROM wallpapers WHERE localFilePath IS NOT NULL AND localFilePath != '' ORDER BY retrievedAt DESC")
+    suspend fun getDownloaded(): List<WallpaperEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<WallpaperEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: WallpaperEntity)
+
+    @Query("UPDATE wallpapers SET localFilePath = :path WHERE id = :id")
+    suspend fun updateLocalPath(id: String, path: String?)
+}
+
+@Dao
+interface LocalMediaDao {
+    @Query("SELECT * FROM local_media ORDER BY importedAt DESC")
+    fun observeAll(): Flow<List<LocalMediaEntity>>
+
+    @Query("SELECT * FROM local_media WHERE origin = :origin ORDER BY importedAt DESC")
+    fun observeByOrigin(origin: String): Flow<List<LocalMediaEntity>>
+
+    @Query("SELECT * FROM local_media WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): LocalMediaEntity?
+
+    @Query("SELECT * FROM local_media ORDER BY importedAt DESC")
+    suspend fun getAll(): List<LocalMediaEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: LocalMediaEntity)
+
+    @Query("DELETE FROM local_media WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("UPDATE local_media SET isFavorite = :fav WHERE id = :id")
+    suspend fun setFavorite(id: String, fav: Boolean)
+}
+
+@Dao
+interface CollectionDao {
+    @Query("SELECT * FROM collections ORDER BY sortOrder ASC, updatedAt DESC")
+    fun observeCollections(): Flow<List<CollectionEntity>>
+
+    @Query("SELECT * FROM collection_items")
+    fun observeAllCrossRefs(): Flow<List<CollectionItemCrossRef>>
+
+    @Query("SELECT * FROM collection_items WHERE collectionId = :collectionId ORDER BY sortOrder ASC, addedAt DESC")
+    fun observeItems(collectionId: String): Flow<List<CollectionItemCrossRef>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCollection(entity: CollectionEntity)
+
+    @Update
+    suspend fun updateCollection(entity: CollectionEntity)
+
+    @Query("DELETE FROM collections WHERE id = :id")
+    suspend fun deleteCollection(id: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun addItem(crossRef: CollectionItemCrossRef)
+
+    @Query("DELETE FROM collection_items WHERE collectionId = :collectionId AND mediaId = :mediaId")
+    suspend fun removeItem(collectionId: String, mediaId: String)
+}
+
+@Dao
+interface FavoriteDao {
+    @Query("SELECT * FROM favorites ORDER BY savedAt DESC")
+    fun observeAll(): Flow<List<FavoriteEntity>>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM favorites WHERE mediaId = :mediaId)")
+    fun observeIsFavorite(mediaId: String): Flow<Boolean>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM favorites WHERE mediaId = :mediaId)")
+    suspend fun isFavorite(mediaId: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: FavoriteEntity)
+
+    @Query("DELETE FROM favorites WHERE mediaId = :mediaId")
+    suspend fun delete(mediaId: String)
+}
+
+@Dao
+interface HistoryDao {
+    @Query("SELECT * FROM history WHERE type = :type ORDER BY timestamp DESC LIMIT :limit")
+    fun observeByType(type: String, limit: Int = 50): Flow<List<HistoryEntity>>
+
+    @Insert
+    suspend fun insert(entry: HistoryEntity)
+
+    @Query("DELETE FROM history WHERE mediaId = :mediaId AND type = :type")
+    suspend fun removePrevious(mediaId: String, type: String)
+
+    @Query("DELETE FROM history")
+    suspend fun clearAll()
+}
+
+@Dao
+interface DownloadDao {
+    @Query("SELECT * FROM downloads ORDER BY startedAt DESC")
+    fun observeAll(): Flow<List<DownloadEntity>>
+
+    @Query("SELECT * FROM downloads WHERE mediaId = :mediaId LIMIT 1")
+    suspend fun getByMediaId(mediaId: String): DownloadEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: DownloadEntity)
+
+    @Query("DELETE FROM downloads WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface PlaylistDao {
+    @Query("SELECT * FROM playlists ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<PlaylistEntity>>
+
+    @Query("SELECT * FROM playlists WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): PlaylistEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: PlaylistEntity)
+
+    @Query("DELETE FROM playlists WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("SELECT * FROM rotation_schedule WHERE id = 1 LIMIT 1")
+    fun observeSchedule(): Flow<RotationScheduleEntity?>
+
+    @Query("SELECT * FROM rotation_schedule WHERE id = 1 LIMIT 1")
+    suspend fun getSchedule(): RotationScheduleEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSchedule(entity: RotationScheduleEntity)
+}
+
+@Dao
+interface ModerationDao {
+    @Query("SELECT * FROM blocked_users ORDER BY blockedAt DESC")
+    fun observeBlockedUsers(): Flow<List<BlockedUserEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun blockUser(entity: BlockedUserEntity)
+
+    @Query("DELETE FROM blocked_users WHERE userId = :userId")
+    suspend fun unblockUser(userId: String)
+
+    @Query("SELECT * FROM reports ORDER BY createdAt DESC")
+    fun observeReports(): Flow<List<ReportEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertReport(entity: ReportEntity)
+}

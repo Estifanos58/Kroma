@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="kroma_downloads" path="downloads/" />
+    <files-path name="kroma_imports" path="imports/" />
+    <files-path name="kroma_exports" path="exports/" />
+    <cache-path name="kroma_share_cache" path="shared/" />
+</paths>

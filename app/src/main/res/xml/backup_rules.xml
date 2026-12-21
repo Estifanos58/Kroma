@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude large downloaded/imported media and disposable caches from auto-backup -->
+    <exclude domain="file" path="downloads/" />
+    <exclude domain="file" path="imports/" />
+    <exclude domain="file" path="exports/" />
+    <exclude domain="file" path="cache/" />
+</full-backup-content>

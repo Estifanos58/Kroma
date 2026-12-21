@@ -1,0 +1,6 @@
+{
+  "name": "Kroma",
+  "description": "AMOLED-first, local-first Android wallpaper studio featuring open-media discovery, private imports, live video and parallax wallpapers, non-destructive editing, auto rotation, widgets, and optional moderated community publishing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

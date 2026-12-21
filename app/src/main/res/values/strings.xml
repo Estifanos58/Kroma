@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Kroma</string>
+    <string name="app_tagline">Open-media wallpaper studio</string>
+    <string name="live_wallpaper_label">Kroma Live Wallpaper</string>
+    <string name="live_wallpaper_description">Plays muted looping local video wallpapers or battery-conscious parallax depth wallpapers.</string>
+    <string name="widget_label">Kroma Wallpaper</string>
+    <string name="widget_description">Displays a local wallpaper with quick actions to open Kroma or cycle to the next image.</string>
+    <string name="shortcut_favorites_short">Favorites</string>
+    <string name="shortcut_favorites_long">Open Favorites</string>
+    <string name="shortcut_random_short">Random</string>
+    <string name="shortcut_random_long">Discover Random Wallpaper</string>
+    <string name="shortcut_import_short">Import</string>
+    <string name="shortcut_import_long">Import From Device</string>
+    <string name="notification_channel_downloads">Downloads</string>
+    <string name="notification_channel_downloads_desc">Wallpaper download progress and completion updates.</string>
+    <string name="notification_channel_daily">Daily Wallpaper</string>
+    <string name="notification_channel_daily_desc">Optional daily wallpaper discovery reminders.</string>
+    <string name="notification_channel_rotation">Auto Changer</string>
+    <string name="notification_channel_rotation_desc">Notifications when your scheduled wallpaper changes.</string>
+    <string name="widget_action_next">Next</string>
+    <string name="widget_action_open">Open</string>
+    <string name="widget_empty_title">Kroma</string>
+    <string name="widget_empty_subtitle">Tap to open library or import a wallpaper</string>
+</resources>

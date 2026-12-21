@@ -1,0 +1,181 @@
+package com.example.domain.policy
+
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/**
+ * Immutable normalized crop parameters shared identically by the Compose WYSIWYG preview
+ * and [com.example.platform.wallpaper.WallpaperApplyManager].
+ *
+ * Coordinate convention:
+ * - [zoom] >= 1.0f multiplies the cover (fill-viewport) scale.
+ * - [normPanX] in [-1f, 1f]: -1f shows the leftmost edge, 0f centered, +1f shows the rightmost edge.
+ * - [normPanY] in [-1f, 1f]: -1f shows the topmost edge, 0f centered, +1f shows the bottommost edge.
+ *
+ * Because pan is normalized relative to the available overflow, the resulting source crop rectangle
+ * is identical across any preview size that matches the target viewport aspect ratio.
+ */
+data class WallpaperCropSpec(
+    val zoom: Float = 1f,
+    val normPanX: Float = 0f,
+    val normPanY: Float = 0f,
+    val targetWidthPx: Int = 1080,
+    val targetHeightPx: Int = 2400,
+) {
+    fun clamped(): WallpaperCropSpec = copy(
+        zoom = zoom.coerceIn(1f, 4f),
+        normPanX = normPanX.coerceIn(-1f, 1f),
+        normPanY = normPanY.coerceIn(-1f, 1f),
+        targetWidthPx = targetWidthPx.coerceAtLeast(1),
+        targetHeightPx = targetHeightPx.coerceAtLeast(1),
+    )
+}
+
+/**
+ * Pixel-space crop rectangle within the decoded (post-EXIF-rotation) source bitmap.
+ */
+data class SourceCropRect(
+    val left: Int,
+    val top: Int,
+    val width: Int,
+    val height: Int,
+)
+
+/**
+ * Exact viewport display transform used directly by the Compose preview layer so rendered pixels
+ * match [computeSourceCropRect] identically.
+ */
+data class PreviewTransform(
+    val displayedWidth: Float,
+    val displayedHeight: Float,
+    val translationX: Float,
+    val translationY: Float,
+    val maxOverflowX: Float,
+    val maxOverflowY: Float,
+    val baseScale: Float,
+)
+
+object WallpaperCropMath {
+
+    fun computePreviewTransform(
+        srcWidth: Float,
+        srcHeight: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        zoom: Float,
+        normPanX: Float,
+        normPanY: Float,
+    ): PreviewTransform {
+        if (srcWidth <= 0f || srcHeight <= 0f || viewportWidth <= 0f || viewportHeight <= 0f) {
+            return PreviewTransform(
+                displayedWidth = viewportWidth.coerceAtLeast(0f),
+                displayedHeight = viewportHeight.coerceAtLeast(0f),
+                translationX = 0f,
+                translationY = 0f,
+                maxOverflowX = 0f,
+                maxOverflowY = 0f,
+                baseScale = 1f,
+            )
+        }
+        val clampedZoom = zoom.coerceIn(1f, 4f)
+        val clampedPanX = normPanX.coerceIn(-1f, 1f)
+        val clampedPanY = normPanY.coerceIn(-1f, 1f)
+
+        val baseScale = max(viewportWidth / srcWidth, viewportHeight / srcHeight)
+        val totalScale = baseScale * clampedZoom
+        val displayedWidth = srcWidth * totalScale
+        val displayedHeight = srcHeight * totalScale
+        val maxOverflowX = (displayedWidth - viewportWidth).coerceAtLeast(0f)
+        val maxOverflowY = (displayedHeight - viewportHeight).coerceAtLeast(0f)
+
+        // normPanX = -1 shifts image RIGHT (+overflow/2) to expose left edge;
+        // normPanX = +1 shifts image LEFT (-overflow/2) to expose right edge.
+        val tx = -clampedPanX * (maxOverflowX / 2f)
+        val ty = -clampedPanY * (maxOverflowY / 2f)
+
+        return PreviewTransform(
+            displayedWidth = displayedWidth,
+            displayedHeight = displayedHeight,
+            translationX = tx,
+            translationY = ty,
+            maxOverflowX = maxOverflowX,
+            maxOverflowY = maxOverflowY,
+            baseScale = baseScale,
+        )
+    }
+
+    /**
+     * Converts a finger drag delta (in preview pixels) into updated normalized pan offsets.
+     */
+    fun applyPanDelta(
+        currentNormPanX: Float,
+        currentNormPanY: Float,
+        dragDeltaX: Float,
+        dragDeltaY: Float,
+        transform: PreviewTransform,
+    ): Pair<Float, Float> {
+        val nextX = if (transform.maxOverflowX > 0.5f) {
+            (currentNormPanX - dragDeltaX / (transform.maxOverflowX / 2f)).coerceIn(-1f, 1f)
+        } else {
+            0f
+        }
+        val nextY = if (transform.maxOverflowY > 0.5f) {
+            (currentNormPanY - dragDeltaY / (transform.maxOverflowY / 2f)).coerceIn(-1f, 1f)
+        } else {
+            0f
+        }
+        return nextX to nextY
+    }
+
+    /**
+     * Computes the exact integer pixel crop rectangle inside the source bitmap matching the
+     * preview viewport for [spec].
+     */
+    fun computeSourceCropRect(
+        srcWidth: Int,
+        srcHeight: Int,
+        spec: WallpaperCropSpec,
+    ): SourceCropRect {
+        val safe = spec.clamped()
+        val sW = srcWidth.coerceAtLeast(1).toFloat()
+        val sH = srcHeight.coerceAtLeast(1).toFloat()
+        val vW = safe.targetWidthPx.toFloat()
+        val vH = safe.targetHeightPx.toFloat()
+
+        val baseScale = max(vW / sW, vH / sH)
+        val totalScale = baseScale * safe.zoom
+
+        val exactCropW = (vW / totalScale).coerceIn(1f, sW)
+        val exactCropH = (vH / totalScale).coerceIn(1f, sH)
+
+        val maxLeft = (sW - exactCropW).coerceAtLeast(0f)
+        val maxTop = (sH - exactCropH).coerceAtLeast(0f)
+
+        val exactLeft = ((1f + safe.normPanX) / 2f * maxLeft).coerceIn(0f, maxLeft)
+        val exactTop = ((1f + safe.normPanY) / 2f * maxTop).coerceIn(0f, maxTop)
+
+        val intW = exactCropW.roundToInt().coerceIn(1, srcWidth.coerceAtLeast(1))
+        val intH = exactCropH.roundToInt().coerceIn(1, srcHeight.coerceAtLeast(1))
+        val intLeft = exactLeft.roundToInt().coerceIn(0, (srcWidth - intW).coerceAtLeast(0))
+        val intTop = exactTop.roundToInt().coerceIn(0, (srcHeight - intH).coerceAtLeast(0))
+
+        return SourceCropRect(left = intLeft, top = intTop, width = intW, height = intH)
+    }
+
+    /**
+     * Computes safe output bitmap dimensions preserving the exact viewport aspect ratio while
+     * bounding memory usage to [maxDimension] on the longest edge.
+     */
+    fun computeOutputDimensions(
+        targetWidthPx: Int,
+        targetHeightPx: Int,
+        maxDimension: Int = 2560,
+    ): Pair<Int, Int> {
+        val w = targetWidthPx.coerceAtLeast(1)
+        val h = targetHeightPx.coerceAtLeast(1)
+        val longest = max(w, h)
+        if (longest <= maxDimension) return w to h
+        val scale = maxDimension.toFloat() / longest.toFloat()
+        return (w * scale).roundToInt().coerceAtLeast(1) to (h * scale).roundToInt().coerceAtLeast(1)
+    }
+}

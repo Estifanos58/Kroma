@@ -1,0 +1,254 @@
+package com.example.domain.policy
+
+import com.example.domain.model.MediaType
+import com.example.domain.model.RotationInterval
+import com.example.domain.model.RotationPlaylist
+import com.example.domain.model.RotationSchedule
+import com.example.domain.model.SortOption
+import com.example.domain.model.Wallpaper
+import com.example.domain.model.WallpaperQuery
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.random.Random
+
+/**
+ * Pure Kotlin selection, recommendation, filtering, sorting, and scheduling helpers.
+ */
+object DiscoveryLogic {
+
+    fun selectWallpaperOfTheDay(
+        items: List<Wallpaper>,
+        date: LocalDate = LocalDate.now(ZoneId.systemDefault()),
+    ): Wallpaper? {
+        if (items.isEmpty()) return null
+        val sorted = items.sortedBy { it.id }
+        val seed = date.year * 10_000 + date.monthValue * 100 + date.dayOfMonth
+        val index = abs(seed * 2654435761L.toInt()) % sorted.size
+        return sorted[index]
+    }
+
+    fun findSimilar(target: Wallpaper, candidates: List<Wallpaper>, limit: Int = 8): List<Wallpaper> {
+        val targetTags = target.tags.map { it.lowercase(Locale.US) }.toSet()
+        val targetCats = target.categoryIds.toSet()
+        return candidates
+            .asSequence()
+            .filter { it.id != target.id }
+            .map { candidate ->
+                val tagOverlap = candidate.tags.count { it.lowercase(Locale.US) in targetTags } * 3
+                val catOverlap = candidate.categoryIds.count { it in targetCats } * 4
+                val colorBonus = if (!target.dominantColor.isNullOrBlank() &&
+                    target.dominantColor.equals(candidate.dominantColor, ignoreCase = true)
+                ) 2 else 0
+                val typeBonus = if (candidate.mediaType == target.mediaType) 1 else 0
+                candidate to (tagOverlap + catOverlap + colorBonus + typeBonus)
+            }
+            .filter { it.second > 0 }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .take(limit)
+            .toList()
+    }
+
+    fun filterAndSort(items: List<Wallpaper>, query: WallpaperQuery): List<Wallpaper> {
+        val q = query.text.trim().lowercase(Locale.US)
+        val filtered = items.filter { item ->
+            val matchesText = q.isEmpty() ||
+                item.title.lowercase(Locale.US).contains(q) ||
+                item.description.lowercase(Locale.US).contains(q) ||
+                item.creator.lowercase(Locale.US).contains(q) ||
+                item.providerId.lowercase(Locale.US).contains(q) ||
+                item.tags.any { it.lowercase(Locale.US).contains(q) }
+            val matchesType = query.mediaType == null || item.mediaType == query.mediaType
+            val matchesOrientation = query.orientation == null || item.orientation == query.orientation
+            val matchesWidth = query.minWidth <= 0 || item.width == 0 || item.width >= query.minWidth
+            val matchesHeight = query.minHeight <= 0 || item.height == 0 || item.height >= query.minHeight
+            val matchesLicense = query.licenseAllowList.isEmpty() || item.license.licenseId in query.licenseAllowList
+            val matchesProvider = query.providerFilter.isNullOrBlank() || item.providerId == query.providerFilter
+            val matchesColor = query.dominantColor.isNullOrBlank() ||
+                item.dominantColor?.equals(query.dominantColor, ignoreCase = true) == true
+            matchesText && matchesType && matchesOrientation && matchesWidth &&
+                matchesHeight && matchesLicense && matchesProvider && matchesColor
+        }
+        return when (query.sort) {
+            SortOption.NEWEST -> filtered.sortedByDescending { it.retrievedAt }
+            SortOption.PROVIDER_POPULAR -> filtered.sortedWith(
+                compareByDescending<Wallpaper> { it.isProviderPopular }.thenByDescending { it.retrievedAt }
+            )
+            SortOption.RELEVANCE -> filtered
+        }
+    }
+}
+
+object RotationLogic {
+
+    private const val AMOLED_MAX_LUMINANCE = 0.18
+
+    private val amoledKeywords = listOf(
+        "amoled",
+        "oled",
+        "true black",
+        "pitch black",
+        "obsidian",
+        "midnight",
+        "night sky",
+        "deep space",
+        "nebula",
+        "galaxy",
+        "dark minimal",
+        "black background",
+        "dark mode",
+        "dark shadow",
+        "dark ",
+    )
+
+    fun isAmoledCandidate(wallpaper: Wallpaper): Boolean {
+        if (wallpaper.mediaType != MediaType.IMAGE) return false
+        if (wallpaper.categoryIds.any { it.equals("dark_amoled", ignoreCase = true) || it.equals("space", ignoreCase = true) }) {
+            return true
+        }
+        val luminance = wallpaper.dominantColor?.let(::parseRelativeLuminance)
+        if (luminance != null && luminance <= AMOLED_MAX_LUMINANCE) {
+            return true
+        }
+        val searchable = buildString {
+            append(wallpaper.title).append(' ')
+            append(wallpaper.description).append(' ')
+            wallpaper.tags.forEach { append(it).append(' ') }
+        }.lowercase(Locale.US)
+        return amoledKeywords.any { searchable.contains(it) } ||
+            wallpaper.tags.any { it.equals("dark", ignoreCase = true) || it.equals("black", ignoreCase = true) || it.equals("night", ignoreCase = true) }
+    }
+
+    /**
+     * Parses #RGB, #RRGGBB, or #AARRGGBB hex colors into WCAG relative luminance [0.0, 1.0].
+     */
+    fun parseRelativeLuminance(hexColor: String): Double? {
+        val cleaned = hexColor.trim().removePrefix("#")
+        val (rHex, gHex, bHex) = when (cleaned.length) {
+            3 -> Triple(
+                "${cleaned[0]}${cleaned[0]}",
+                "${cleaned[1]}${cleaned[1]}",
+                "${cleaned[2]}${cleaned[2]}",
+            )
+            6 -> Triple(cleaned.substring(0, 2), cleaned.substring(2, 4), cleaned.substring(4, 6))
+            8 -> Triple(cleaned.substring(2, 4), cleaned.substring(4, 6), cleaned.substring(6, 8))
+            else -> return null
+        }
+        val r = rHex.toIntOrNull(16) ?: return null
+        val g = gHex.toIntOrNull(16) ?: return null
+        val b = bHex.toIntOrNull(16) ?: return null
+
+        fun channel(c: Int): Double {
+            val srgb = c / 255.0
+            return if (srgb <= 0.03928) srgb / 12.92 else Math.pow((srgb + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+    }
+
+    /**
+     * Builds the ordered, deduplicated eligible item ID list from locally available image candidates.
+     * Preserves explicit playlist ordering and exclusions; falls back to all eligible local images
+     * when the playlist has no matching entries (for example, right after enabling AMOLED auto-rotation).
+     */
+    fun buildEffectivePool(
+        playlist: RotationPlaylist?,
+        availableImages: List<Wallpaper>,
+        amoledOnly: Boolean,
+    ): List<String> {
+        val excluded = playlist?.excludedIds ?: emptySet()
+        val eligibleById = availableImages
+            .asSequence()
+            .filter { it.mediaType == MediaType.IMAGE && it.id !in excluded }
+            .filter { !amoledOnly || isAmoledCandidate(it) }
+            .associateBy { it.id }
+
+        if (eligibleById.isEmpty()) return emptyList()
+
+        val orderedFromPlaylist = playlist?.itemIds
+            ?.filter { it in eligibleById }
+            ?.distinct()
+            .orEmpty()
+
+        return if (orderedFromPlaylist.isNotEmpty()) {
+            orderedFromPlaylist
+        } else {
+            eligibleById.keys.toList()
+        }
+    }
+
+    fun pickNextItemId(
+        playlist: RotationPlaylist,
+        schedule: RotationSchedule,
+        random: Random = Random.Default,
+    ): String? {
+        val eligible = playlist.itemIds.filter { it !in playlist.excludedIds }.distinct()
+        if (eligible.isEmpty()) return null
+        if (eligible.size == 1) return eligible.first()
+
+        val recentWindow = schedule.avoidRecentCount.coerceIn(0, eligible.size - 1)
+        val recentSet = schedule.recentAppliedIds.takeLast(recentWindow).toSet()
+        val nonRecent = eligible.filter { it !in recentSet }
+        val pool = nonRecent.ifEmpty { eligible.filter { it != schedule.lastAppliedId }.ifEmpty { eligible } }
+
+        return if (playlist.isShuffle) {
+            pool[random.nextInt(pool.size)]
+        } else {
+            val lastIdx = eligible.indexOf(schedule.lastAppliedId)
+            if (lastIdx == -1) eligible.first()
+            else eligible[(lastIdx + 1) % eligible.size]
+        }
+    }
+
+    fun isWithinScheduleWindow(hourOfDay: Int, startHour: Int, endHour: Int): Boolean {
+        val hour = hourOfDay.coerceIn(0, 23)
+        if (startHour <= 0 && endHour >= 24) return true
+        if (startHour == endHour) return true
+        return if (startHour < endHour) {
+            hour in startHour until endHour
+        } else {
+            // Overnight window, e.g., 22 -> 6
+            hour >= startHour || hour < endHour
+        }
+    }
+
+    fun calculateNextRunAt(
+        nowMs: Long,
+        interval: RotationInterval,
+        windowStartHour: Int = 0,
+        windowEndHour: Int = 24,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): Long {
+        val baseNext = nowMs + interval.minutes * 60_000L
+        if (windowStartHour <= 0 && windowEndHour >= 24) return baseNext
+        if (windowStartHour == windowEndHour) return baseNext
+        val zdt = Instant.ofEpochMilli(baseNext).atZone(zoneId)
+        val hour = zdt.hour
+        return if (windowStartHour < windowEndHour) {
+            when {
+                hour < windowStartHour -> zdt.withHour(windowStartHour).withMinute(0).withSecond(0).withNano(0).toInstant().toEpochMilli()
+                hour >= windowEndHour -> zdt.plusDays(1).withHour(windowStartHour).withMinute(0).withSecond(0).withNano(0).toInstant().toEpochMilli()
+                else -> baseNext
+            }
+        } else {
+            // Overnight active window: if baseNext lands in daytime gap [endHour, startHour), advance to startHour today.
+            if (hour in windowEndHour until windowStartHour) {
+                zdt.withHour(windowStartHour).withMinute(0).withSecond(0).withNano(0).toInstant().toEpochMilli()
+            } else {
+                baseNext
+            }
+        }
+    }
+
+    fun isInQuietHours(hourOfDay: Int, startHour: Int, endHour: Int): Boolean {
+        return if (startHour == endHour) {
+            false
+        } else if (startHour < endHour) {
+            hourOfDay in startHour until endHour
+        } else {
+            hourOfDay >= startHour || hourOfDay < endHour
+        }
+    }
+}
