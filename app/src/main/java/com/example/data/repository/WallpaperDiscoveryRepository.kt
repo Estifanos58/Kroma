@@ -22,28 +22,53 @@ class WallpaperDiscoveryRepository(
     private val circuitBreaker: ProviderCircuitBreaker = ProviderCircuitBreaker(),
 ) {
 
-    suspend fun search(query: WallpaperQuery): ProviderPage<Wallpaper> = coroutineScope {
-        val targets = providers.filter { provider ->
-            val matchesFilter = query.providerFilter.isNullOrBlank() || provider.providerId == query.providerFilter
-            val allowedByCircuit = circuitBreaker.isAllowed(provider.providerId)
-            matchesFilter && provider.isConfigured && allowedByCircuit
+    suspend fun search(
+        query: WallpaperQuery,
+        forceRetry: Boolean = false,
+    ): ProviderPage<Wallpaper> = coroutineScope {
+        if (forceRetry) {
+            if (!query.providerFilter.isNullOrBlank()) {
+                circuitBreaker.reset(query.providerFilter)
+            } else {
+                circuitBreaker.resetAll()
+            }
         }
 
+        val matchingConfigured = providers.filter { provider ->
+            val matchesFilter = query.providerFilter.isNullOrBlank() || provider.providerId == query.providerFilter
+            matchesFilter && provider.isConfigured
+        }
+        val coolingDown = matchingConfigured.filter { !circuitBreaker.isAllowed(it.providerId) }
+        val targets = matchingConfigured.filter { circuitBreaker.isAllowed(it.providerId) }
+
         val issues = mutableListOf<ProviderIssue>()
+        coolingDown.forEach { provider ->
+            val waitSec = ((circuitBreaker.remainingCooldownMs(provider.providerId) + 999L) / 1000L).coerceAtLeast(1L)
+            issues += ProviderIssue(
+                providerId = provider.providerId,
+                message = "${provider.displayName} is pausing briefly (${waitSec}s). Tap Retry to probe now.",
+                isRateLimited = true,
+            )
+        }
+
         if (targets.isEmpty()) {
-            val allDisabled = providers.none { it.isConfigured }
+            val allDisabled = matchingConfigured.isEmpty()
             return@coroutineScope ProviderPage(
                 items = emptyList(),
                 page = query.page,
                 hasMore = false,
-                providerId = "aggregated",
-                errors = listOf(
-                    ProviderIssue(
-                        providerId = "aggregated",
-                        message = if (allDisabled) "No providers configured." else "Sources are cooling down after errors. Retry shortly.",
-                        isRateLimited = !allDisabled,
-                    ),
-                ),
+                providerId = query.providerFilter ?: "aggregated",
+                errors = if (allDisabled) {
+                    listOf(
+                        ProviderIssue(
+                            providerId = query.providerFilter ?: "aggregated",
+                            message = "No matching providers configured.",
+                            isNotConfigured = true,
+                        ),
+                    )
+                } else {
+                    issues
+                },
             )
         }
 
@@ -54,7 +79,8 @@ class WallpaperDiscoveryRepository(
                     circuitBreaker.recordSuccess(provider.providerId)
                     page
                 }.getOrElse { error ->
-                    val isRateLimit = (error is HttpException && error.code() == 429)
+                    val httpCode = (error as? HttpException)?.code()
+                    val isRateLimit = httpCode == 429
                     val isOffline = error is IOException
                     circuitBreaker.recordFailure(provider.providerId, isRateLimit = isRateLimit)
                     ProviderPage(
@@ -66,8 +92,9 @@ class WallpaperDiscoveryRepository(
                             ProviderIssue(
                                 providerId = provider.providerId,
                                 message = when {
-                                    isRateLimit -> "${provider.displayName} rate limit reached. Showing other sources."
-                                    isOffline -> "${provider.displayName} unavailable offline."
+                                    isRateLimit -> "${provider.displayName} rate limit reached (HTTP 429)."
+                                    isOffline -> "${provider.displayName} could not be reached."
+                                    httpCode != null -> "${provider.displayName} returned HTTP $httpCode."
                                     else -> "${provider.displayName} temporarily unavailable."
                                 },
                                 isRateLimited = isRateLimit,
@@ -81,10 +108,26 @@ class WallpaperDiscoveryRepository(
 
         val merged = mutableListOf<Wallpaper>()
         var hasMore = false
+        var anySucceeded = false
         results.forEach { page ->
+            if (page.errors.none { it.isOffline || it.isRateLimited }) {
+                anySucceeded = true
+            }
             merged += page.items
             issues += page.errors
             if (page.hasMore) hasMore = true
+        }
+
+        // Only keep isOffline=true on issues when every attempted provider failed with a network IOException
+        val allAttemptedOffline = !anySucceeded &&
+            targets.isNotEmpty() &&
+            results.all { page -> page.items.isEmpty() && page.errors.any { it.isOffline } }
+        val normalizedIssues = if (anySucceeded) {
+            issues.map { issue -> if (issue.isOffline) issue.copy(isOffline = false) else issue }
+        } else if (allAttemptedOffline) {
+            issues
+        } else {
+            issues
         }
 
         val interleaved = interleaveByProvider(merged)
@@ -98,8 +141,16 @@ class WallpaperDiscoveryRepository(
             page = query.page,
             hasMore = hasMore,
             providerId = query.providerFilter ?: "aggregated",
-            errors = issues,
+            errors = normalizedIssues.distinctBy { it.providerId },
         )
+    }
+
+    suspend fun getCachedWallpapers(limit: Int = 40): List<Wallpaper> =
+        runCatching { wallpaperDao.getRecent(limit).map { it.toDomain() } }.getOrDefault(emptyList())
+
+    fun resetCircuitBreaker(providerId: String? = null) {
+        if (providerId.isNullOrBlank()) circuitBreaker.resetAll()
+        else circuitBreaker.reset(providerId)
     }
 
     suspend fun getDetails(wallpaper: Wallpaper): Wallpaper {

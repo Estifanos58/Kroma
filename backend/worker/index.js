@@ -24,6 +24,16 @@
  *  - ALLOWED_ORIGIN (optional, e.g. "https://kroma.example" — omit to block cross-origin browser calls)
  */
 
+import {
+  countUploadsLast24h,
+  estimateStoredBytes,
+  isAccountActive,
+  requireServiceRoleHeaders,
+  reserveUploadSessionAtomic,
+} from "./quota.js";
+
+export { countUploadsLast24h, estimateStoredBytes, isAccountActive };
+
 const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const ALLOWED_VIDEO_TYPES = new Set(["video/mp4", "video/webm"]);
 const ALLOWED_POSTER_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -62,18 +72,18 @@ function json(data, status = 200, request = null, env = {}, isAuthenticated = fa
   });
 }
 
-function serviceHeaders(env, authHeader = null) {
-  const key = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY;
-  const h = {
-    apikey: key,
-    "Content-Type": "application/json",
-  };
-  if (env.SUPABASE_SERVICE_ROLE_KEY) {
-    h.Authorization = `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`;
-  } else if (authHeader) {
-    h.Authorization = authHeader;
+function serviceHeaders(env) {
+  return requireServiceRoleHeaders(env);
+}
+
+function ensureServiceRoleConfigured(request, env, isAuthenticated = true) {
+  if (!env?.SUPABASE_SERVICE_ROLE_KEY || !String(env.SUPABASE_SERVICE_ROLE_KEY).trim()) {
+    return json({ error: "Server storage credentials are not configured." }, 503, request, env, isAuthenticated);
   }
-  return h;
+  if (!env?.SUPABASE_URL || !String(env.SUPABASE_URL).trim()) {
+    return json({ error: "Community database URL is not configured." }, 503, request, env, isAuthenticated);
+  }
+  return null;
 }
 
 async function verifySupabaseUser(authHeader, env) {
@@ -89,97 +99,12 @@ async function verifySupabaseUser(authHeader, env) {
   return resp.json();
 }
 
-async function fetchProfile(userId, env, authHeader) {
+async function fetchProfile(userId, env) {
   const url = `${env.SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=id,display_name,role,account_state,terms_version&limit=1`;
-  const resp = await fetch(url, { headers: serviceHeaders(env, authHeader) });
+  const resp = await fetch(url, { headers: serviceHeaders(env) });
   if (!resp.ok) return null;
   const rows = await resp.json().catch(() => []);
   return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
-}
-
-async function fetchExactCount(url, headers) {
-  const resp = await fetch(url, { headers: { ...headers, Prefer: "count=exact" } });
-  if (!resp.ok) {
-    throw new Error(`COUNT_QUERY_FAILED_${resp.status}`);
-  }
-  const contentRange = resp.headers.get("content-range") || "";
-  const totalPart = contentRange.split("/")[1];
-  if (totalPart !== undefined && totalPart !== "*") {
-    const parsed = Number(totalPart);
-    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
-  }
-  const rows = await resp.json();
-  if (!Array.isArray(rows)) {
-    throw new Error("COUNT_QUERY_INVALID_BODY");
-  }
-  return rows.length;
-}
-
-/**
- * Fail-closed daily upload quota count.
- * Counts BOTH persisted community_wallpapers in the last 24h AND active non-expired pending upload_sessions.
- */
-export async function countUploadsLast24h(userId, env, authHeader = null) {
-  if (!env.SUPABASE_URL) throw new Error("SUPABASE_URL_MISSING");
-  const nowMs = Date.now();
-  const sinceIso = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
-  const nowIso = new Date(nowMs).toISOString();
-  const headers = serviceHeaders(env, authHeader);
-
-  const wallpapersUrl =
-    `${env.SUPABASE_URL}/rest/v1/community_wallpapers` +
-    `?owner_id=eq.${encodeURIComponent(userId)}&created_at=gte.${encodeURIComponent(sinceIso)}&select=id`;
-  const pendingSessionsUrl =
-    `${env.SUPABASE_URL}/rest/v1/upload_sessions` +
-    `?owner_id=eq.${encodeURIComponent(userId)}&status=in.(ISSUED,UPLOADED)` +
-    `&expires_at=gt.${encodeURIComponent(nowIso)}&created_at=gte.${encodeURIComponent(sinceIso)}&select=id`;
-
-  const [wallpaperCount, pendingCount] = await Promise.all([
-    fetchExactCount(wallpapersUrl, headers),
-    fetchExactCount(pendingSessionsUrl, headers),
-  ]);
-  return wallpaperCount + pendingCount;
-}
-
-/**
- * Fail-closed project storage usage calculation.
- * Includes active community_wallpapers (including HIDDEN occupying storage) + posters
- * AND reserved bytes of non-expired pending upload_sessions.
- */
-export async function estimateStoredBytes(env) {
-  if (!env.SUPABASE_URL) throw new Error("SUPABASE_URL_MISSING");
-  const nowIso = new Date().toISOString();
-  const headers = serviceHeaders(env);
-
-  const wallpapersUrl =
-    `${env.SUPABASE_URL}/rest/v1/community_wallpapers` +
-    `?moderation_status=in.(PENDING_REVIEW,APPROVED,HIDDEN)&select=size_bytes,poster_size_bytes`;
-  const pendingSessionsUrl =
-    `${env.SUPABASE_URL}/rest/v1/upload_sessions` +
-    `?status=in.(ISSUED,UPLOADED)&expires_at=gt.${encodeURIComponent(nowIso)}&select=expected_size_bytes,poster_size_bytes`;
-
-  const [wpResp, sessResp] = await Promise.all([
-    fetch(wallpapersUrl, { headers }),
-    fetch(pendingSessionsUrl, { headers }),
-  ]);
-  if (!wpResp.ok) throw new Error(`STORAGE_WALLPAPERS_QUERY_FAILED_${wpResp.status}`);
-  if (!sessResp.ok) throw new Error(`STORAGE_SESSIONS_QUERY_FAILED_${sessResp.status}`);
-
-  const wpRows = await wpResp.json();
-  const sessRows = await sessResp.json();
-  if (!Array.isArray(wpRows) || !Array.isArray(sessRows)) {
-    throw new Error("STORAGE_QUERY_INVALID_BODY");
-  }
-
-  const wallpaperBytes = wpRows.reduce(
-    (sum, r) => sum + Number(r.size_bytes || 0) + Number(r.poster_size_bytes || 0),
-    0,
-  );
-  const reservedBytes = sessRows.reduce(
-    (sum, r) => sum + Number(r.expected_size_bytes || 0) + Number(r.poster_size_bytes || 0),
-    0,
-  );
-  return wallpaperBytes + reservedBytes;
 }
 
 function isSafeObjectKey(key) {
@@ -286,7 +211,7 @@ async function copyR2Object(bucket, srcKey, dstKey, cacheControl) {
 }
 
 async function isPublicKeyApproved(rawKey, env) {
-  if (!env.SUPABASE_URL) return { ok: false, status: 503 };
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) return { ok: false, status: 503 };
   const encoded = encodeURIComponent(rawKey);
   const queryUrl =
     `${env.SUPABASE_URL}/rest/v1/community_wallpapers` +
@@ -346,14 +271,19 @@ export default {
       }, 200, request, env);
     }
 
-    // 2. Authenticated user profile + quota (fail closed if quota check fails)
+    // 2. Authenticated user profile + quota (requires service-role key, fails closed if quota check fails)
     if (path === "/api/me" && method === "GET") {
+      const cfgErr = ensureServiceRoleConfigured(request, env, true);
+      if (cfgErr) return cfgErr;
       const user = await verifySupabaseUser(authHeader, env);
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
-      const profile = await fetchProfile(user.id, env, authHeader);
+      const profile = await fetchProfile(user.id, env);
+      if (!isAccountActive(profile)) {
+        return json({ error: "Your account is not active." }, 403, request, env, true);
+      }
       let usedToday;
       try {
-        usedToday = await countUploadsLast24h(user.id, env, authHeader);
+        usedToday = await countUploadsLast24h(user.id, env);
       } catch {
         return json({ error: "Quota service unavailable. Try again shortly." }, 503, request, env, true);
       }
@@ -362,7 +292,7 @@ export default {
         email: user.email || "",
         displayName: profile?.display_name || user.email?.split("@")[0] || "Creator",
         role: profile?.role || "user",
-        accountState: profile?.account_state || "active",
+        accountState: profile.account_state,
         termsVersion: profile?.terms_version || null,
         uploadsUsedToday: usedToday,
         dailyUploadLimit: Number(env.DAILY_UPLOAD_LIMIT || 5),
@@ -413,10 +343,16 @@ export default {
 
     // 4. Owner's own uploads (includes PENDING_REVIEW, HIDDEN, REJECTED)
     if (path === "/api/community/my-uploads" && method === "GET") {
+      const cfgErr = ensureServiceRoleConfigured(request, env, true);
+      if (cfgErr) return cfgErr;
       const user = await verifySupabaseUser(authHeader, env);
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
+      const profile = await fetchProfile(user.id, env);
+      if (!isAccountActive(profile)) {
+        return json({ error: "Your account is not active." }, 403, request, env, true);
+      }
       const restUrl = `${env.SUPABASE_URL}/rest/v1/community_wallpapers?owner_id=eq.${encodeURIComponent(user.id)}&select=id,owner_id,title,description,category_id,tags,media_type,object_key,preview_key,moderation_status,visibility,created_at,wallpaper_rights(license_name),wallpaper_likes(count)&order=created_at.desc&limit=60`;
-      const resp = await fetch(restUrl, { headers: serviceHeaders(env, authHeader) });
+      const resp = await fetch(restUrl, { headers: serviceHeaders(env) });
       if (!resp.ok) return json({ error: "Failed to load your uploads." }, 502, request, env, true);
       const rows = await resp.json().catch(() => []);
       const mapped = (Array.isArray(rows) ? rows : []).map((row) => ({
@@ -445,11 +381,16 @@ export default {
     // 5. Delete own wallpaper (DB delete FIRST so failures never orphan metadata pointing to gone objects)
     const deleteMatch = path.match(/^\/api\/community\/wallpapers\/([0-9a-f-]+)$/i);
     if (deleteMatch && method === "DELETE") {
+      const cfgErr = ensureServiceRoleConfigured(request, env, true);
+      if (cfgErr) return cfgErr;
       const wallpaperId = deleteMatch[1];
       if (!UUID_RE.test(wallpaperId)) return json({ error: "Invalid wallpaper ID." }, 400, request, env, true);
       const user = await verifySupabaseUser(authHeader, env);
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
       const profile = await fetchProfile(user.id, env, authHeader);
+      if (!isAccountActive(profile)) {
+        return json({ error: "Your account is not active." }, 403, request, env, true);
+      }
       const isMod = profile?.role === "moderator" || profile?.role === "admin";
 
       const lookupResp = await fetch(
@@ -482,10 +423,16 @@ export default {
     // 6. Toggle like
     const likeMatch = path.match(/^\/api\/community\/wallpapers\/([0-9a-f-]+)\/like$/i);
     if (likeMatch && method === "POST") {
+      const cfgErr = ensureServiceRoleConfigured(request, env, true);
+      if (cfgErr) return cfgErr;
       const wallpaperId = likeMatch[1];
       if (!UUID_RE.test(wallpaperId)) return json({ error: "Invalid wallpaper ID." }, 400, request, env, true);
       const user = await verifySupabaseUser(authHeader, env);
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
+      const profile = await fetchProfile(user.id, env, authHeader);
+      if (!isAccountActive(profile)) {
+        return json({ error: "Your account is not active." }, 403, request, env, true);
+      }
 
       const checkResp = await fetch(
         `${env.SUPABASE_URL}/rest/v1/wallpaper_likes?user_id=eq.${encodeURIComponent(user.id)}&wallpaper_id=eq.${encodeURIComponent(wallpaperId)}&select=wallpaper_id&limit=1`,
@@ -509,11 +456,13 @@ export default {
       return json({ liked: true, wallpaperId }, 200, request, env, true);
     }
 
-    // 7. Create validated upload session (enforces terms, fail-closed quota/storage, optional video poster)
+    // 7. Create validated upload session (enforces service role, active account, terms, atomic quota/storage reservation)
     if (path === "/api/upload-sessions" && method === "POST") {
       if (env.COMMUNITY_UPLOADS_ENABLED !== "true") {
         return json({ error: "Community uploads are currently paused." }, 503, request, env, true);
       }
+      const cfgErr = ensureServiceRoleConfigured(request, env, true);
+      if (cfgErr) return cfgErr;
       if (!env.R2_BUCKET) {
         return json({ error: "R2 storage binding is not configured." }, 503, request, env, true);
       }
@@ -521,8 +470,8 @@ export default {
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
 
       const profile = await fetchProfile(user.id, env, authHeader);
-      if (profile?.account_state === "suspended") {
-        return json({ error: "Your account is suspended from uploading." }, 403, request, env, true);
+      if (!isAccountActive(profile)) {
+        return json({ error: "Your account is not active or is suspended from uploading." }, 403, request, env, true);
       }
 
       const body = await request.json().catch(() => null);
@@ -559,27 +508,6 @@ export default {
         posterSizeBytes = Math.floor(candidatePosterSize);
       }
 
-      // Fail-closed quota & storage enforcement (counts pending active sessions)
-      const dailyLimit = Number(env.DAILY_UPLOAD_LIMIT || 5);
-      let usedToday;
-      let storedBytes;
-      try {
-        [usedToday, storedBytes] = await Promise.all([
-          countUploadsLast24h(user.id, env, authHeader),
-          estimateStoredBytes(env),
-        ]);
-      } catch {
-        return json({ error: "Quota and storage verification failed. Uploads temporarily paused." }, 503, request, env, true);
-      }
-
-      if (usedToday >= dailyLimit) {
-        return json({ error: `Daily upload limit (${dailyLimit}) reached. Try again tomorrow.` }, 429, request, env, true);
-      }
-      const thresholdBytes = Number(env.PROJECT_STORAGE_THRESHOLD_GB || 8) * 1024 * 1024 * 1024;
-      if (storedBytes + sizeBytes + posterSizeBytes > thresholdBytes) {
-        return json({ error: "Community storage safety threshold reached. Uploads are temporarily paused." }, 503, request, env, true);
-      }
-
       // Generate opaque UUID object keys — never trust client filenames
       const ext = mime.split("/")[1].replace("jpeg", "jpg");
       const sessionId = crypto.randomUUID();
@@ -588,38 +516,82 @@ export default {
         ? `staging/${user.id}/${crypto.randomUUID()}_poster.${posterMime.split("/")[1].replace("jpeg", "jpg")}`
         : null;
       const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString();
+      const dailyLimit = Number(env.DAILY_UPLOAD_LIMIT || 5);
+      const thresholdBytes = Number(env.PROJECT_STORAGE_THRESHOLD_GB || 8) * 1024 * 1024 * 1024;
 
-      const insertPayload = {
-        id: sessionId,
-        owner_id: user.id,
-        object_key: objectKey,
-        expected_mime: mime,
-        expected_size_bytes: Math.floor(sizeBytes),
-        poster_key: posterKey,
-        poster_mime: posterMime,
-        poster_size_bytes: posterSizeBytes,
-        status: "ISSUED",
-        expires_at: expiresAt,
-      };
-
-      const insertResp = await fetch(`${env.SUPABASE_URL}/rest/v1/upload_sessions`, {
-        method: "POST",
-        headers: { ...serviceHeaders(env, authHeader), Prefer: "return=representation" },
-        body: JSON.stringify(insertPayload),
-      });
-      if (!insertResp.ok) {
-        return json({ error: "Failed to persist upload session." }, 502, request, env, true);
+      // Preferred: concurrency-safe advisory-locked atomic SQL RPC (migration 004)
+      let reserved;
+      try {
+        reserved = await reserveUploadSessionAtomic({
+          sessionId,
+          ownerId: user.id,
+          objectKey,
+          mime,
+          sizeBytes: Math.floor(sizeBytes),
+          posterKey,
+          posterMime,
+          posterSizeBytes,
+          expiresAt,
+          dailyLimit,
+          thresholdBytes,
+          termsVersion: TERMS_VERSION,
+        }, env);
+      } catch {
+        return json({ error: "Quota and storage reservation failed. Uploads temporarily paused." }, 503, request, env, true);
       }
 
-      // Best-effort record of terms acceptance on profile
-      await fetch(`${env.SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(user.id)}`, {
-        method: "PATCH",
-        headers: serviceHeaders(env, authHeader),
-        body: JSON.stringify({
-          terms_version: TERMS_VERSION,
-          terms_accepted_at: new Date().toISOString(),
-        }),
-      }).catch(() => {});
+      if (reserved.usedRpc) {
+        if (!reserved.ok) {
+          return json({ error: reserved.error }, reserved.status, request, env, true);
+        }
+      } else {
+        // Fallback ONLY when RPC returns 404 (pre-004 schema): fail-closed paginated check + insert
+        let usedToday;
+        let storedBytes;
+        try {
+          [usedToday, storedBytes] = await Promise.all([
+            countUploadsLast24h(user.id, env),
+            estimateStoredBytes(env),
+          ]);
+        } catch {
+          return json({ error: "Quota and storage verification failed. Uploads temporarily paused." }, 503, request, env, true);
+        }
+        if (usedToday >= dailyLimit) {
+          return json({ error: `Daily upload limit (${dailyLimit}) reached. Try again tomorrow.` }, 429, request, env, true);
+        }
+        if (storedBytes + sizeBytes + posterSizeBytes > thresholdBytes) {
+          return json({ error: "Community storage safety threshold reached. Uploads are temporarily paused." }, 503, request, env, true);
+        }
+
+        const insertPayload = {
+          id: sessionId,
+          owner_id: user.id,
+          object_key: objectKey,
+          expected_mime: mime,
+          expected_size_bytes: Math.floor(sizeBytes),
+          poster_key: posterKey,
+          poster_mime: posterMime,
+          poster_size_bytes: posterSizeBytes,
+          status: "ISSUED",
+          expires_at: expiresAt,
+        };
+        const insertResp = await fetch(`${env.SUPABASE_URL}/rest/v1/upload_sessions`, {
+          method: "POST",
+          headers: { ...serviceHeaders(env), Prefer: "return=representation" },
+          body: JSON.stringify(insertPayload),
+        });
+        if (!insertResp.ok) {
+          return json({ error: "Failed to persist upload session." }, 502, request, env, true);
+        }
+        await fetch(`${env.SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(user.id)}`, {
+          method: "PATCH",
+          headers: serviceHeaders(env),
+          body: JSON.stringify({
+            terms_version: TERMS_VERSION,
+            terms_accepted_at: new Date().toISOString(),
+          }),
+        }).catch(() => {});
+      }
 
       return json({
         sessionId,
@@ -639,10 +611,16 @@ export default {
     if (posterUploadMatch && method === "PUT") {
       const sessionId = posterUploadMatch[1];
       if (!UUID_RE.test(sessionId)) return json({ error: "Invalid session ID." }, 400, request, env, true);
+      const cfgErr = ensureServiceRoleConfigured(request, env, true);
+      if (cfgErr) return cfgErr;
       if (!env.R2_BUCKET) return json({ error: "R2 storage binding not configured." }, 503, request, env, true);
 
       const user = await verifySupabaseUser(authHeader, env);
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
+      const profile = await fetchProfile(user.id, env);
+      if (!isAccountActive(profile)) {
+        return json({ error: "Your account is not active." }, 403, request, env, true);
+      }
 
       const sResp = await fetch(
         `${env.SUPABASE_URL}/rest/v1/upload_sessions?id=eq.${encodeURIComponent(sessionId)}&select=*&limit=1`,
@@ -701,10 +679,16 @@ export default {
     if (uploadMatch && method === "PUT") {
       const sessionId = uploadMatch[1];
       if (!UUID_RE.test(sessionId)) return json({ error: "Invalid session ID." }, 400, request, env, true);
+      const cfgErr = ensureServiceRoleConfigured(request, env, true);
+      if (cfgErr) return cfgErr;
       if (!env.R2_BUCKET) return json({ error: "R2 storage binding not configured." }, 503, request, env, true);
 
       const user = await verifySupabaseUser(authHeader, env);
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
+      const profile = await fetchProfile(user.id, env);
+      if (!isAccountActive(profile)) {
+        return json({ error: "Your account is not active." }, 403, request, env, true);
+      }
 
       const sResp = await fetch(
         `${env.SUPABASE_URL}/rest/v1/upload_sessions?id=eq.${encodeURIComponent(sessionId)}&select=*&limit=1`,
@@ -761,10 +745,16 @@ export default {
     if (finalizeMatch && method === "POST") {
       const sessionId = finalizeMatch[1];
       if (!UUID_RE.test(sessionId)) return json({ error: "Invalid session ID." }, 400, request, env, true);
+      const cfgErr = ensureServiceRoleConfigured(request, env, true);
+      if (cfgErr) return cfgErr;
       if (!env.R2_BUCKET) return json({ error: "R2 storage binding not configured." }, 503, request, env, true);
 
       const user = await verifySupabaseUser(authHeader, env);
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
+      const profile = await fetchProfile(user.id, env);
+      if (!isAccountActive(profile)) {
+        return json({ error: "Your account is not active." }, 403, request, env, true);
+      }
 
       const body = await request.json().catch(() => null);
       if (!body) return json({ error: "Invalid JSON body." }, 400, request, env, true);
@@ -959,8 +949,14 @@ export default {
 
     // 11. Reports
     if (path === "/api/reports" && method === "POST") {
+      const cfgErr = ensureServiceRoleConfigured(request, env, true);
+      if (cfgErr) return cfgErr;
       const user = await verifySupabaseUser(authHeader, env);
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
+      const profile = await fetchProfile(user.id, env);
+      if (!isAccountActive(profile)) {
+        return json({ error: "Your account is not active." }, 403, request, env, true);
+      }
       const body = await request.json().catch(() => null);
       if (!body) return json({ error: "Invalid JSON body." }, 400, request, env, true);
 
@@ -990,11 +986,17 @@ export default {
     }
 
     if (path === "/api/reports/mine" && method === "GET") {
+      const cfgErr = ensureServiceRoleConfigured(request, env, true);
+      if (cfgErr) return cfgErr;
       const user = await verifySupabaseUser(authHeader, env);
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
+      const profile = await fetchProfile(user.id, env);
+      if (!isAccountActive(profile)) {
+        return json({ error: "Your account is not active." }, 403, request, env, true);
+      }
       const resp = await fetch(
         `${env.SUPABASE_URL}/rest/v1/wallpaper_reports?reporter_id=eq.${encodeURIComponent(user.id)}&order=created_at.desc&limit=50`,
-        { headers: serviceHeaders(env, authHeader) },
+        { headers: serviceHeaders(env) },
       );
       if (!resp.ok) return json({ error: "Failed to fetch reports." }, 502, request, env, true);
       return json(await resp.json().catch(() => []), 200, request, env, true);
@@ -1002,19 +1004,31 @@ export default {
 
     // 12. Blocks
     if (path === "/api/blocks" && method === "GET") {
+      const cfgErr = ensureServiceRoleConfigured(request, env, true);
+      if (cfgErr) return cfgErr;
       const user = await verifySupabaseUser(authHeader, env);
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
+      const profile = await fetchProfile(user.id, env);
+      if (!isAccountActive(profile)) {
+        return json({ error: "Your account is not active." }, 403, request, env, true);
+      }
       const resp = await fetch(
         `${env.SUPABASE_URL}/rest/v1/user_blocks?blocker_id=eq.${encodeURIComponent(user.id)}&select=blocked_id,created_at`,
-        { headers: serviceHeaders(env, authHeader) },
+        { headers: serviceHeaders(env) },
       );
       if (!resp.ok) return json({ error: "Failed to fetch blocked users." }, 502, request, env, true);
       return json(await resp.json().catch(() => []), 200, request, env, true);
     }
 
     if (path === "/api/blocks" && method === "POST") {
+      const cfgErr = ensureServiceRoleConfigured(request, env, true);
+      if (cfgErr) return cfgErr;
       const user = await verifySupabaseUser(authHeader, env);
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
+      const profile = await fetchProfile(user.id, env);
+      if (!isAccountActive(profile)) {
+        return json({ error: "Your account is not active." }, 403, request, env, true);
+      }
       const body = await request.json().catch(() => null);
       const blockedId = String(body?.blocked_id || "").trim();
       if (!UUID_RE.test(blockedId) || blockedId === user.id) {
@@ -1022,7 +1036,7 @@ export default {
       }
       const resp = await fetch(`${env.SUPABASE_URL}/rest/v1/user_blocks`, {
         method: "POST",
-        headers: serviceHeaders(env, authHeader),
+        headers: serviceHeaders(env),
         body: JSON.stringify({ blocker_id: user.id, blocked_id: blockedId }),
       });
       if (!resp.ok && resp.status !== 409) {
@@ -1033,28 +1047,42 @@ export default {
 
     const unblockMatch = path.match(/^\/api\/blocks\/([0-9a-f-]+)$/i);
     if (unblockMatch && method === "DELETE") {
+      const cfgErr = ensureServiceRoleConfigured(request, env, true);
+      if (cfgErr) return cfgErr;
       const blockedId = unblockMatch[1];
       if (!UUID_RE.test(blockedId)) return json({ error: "Invalid user ID." }, 400, request, env, true);
       const user = await verifySupabaseUser(authHeader, env);
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
-      await fetch(
+      const profile = await fetchProfile(user.id, env);
+      if (!isAccountActive(profile)) {
+        return json({ error: "Your account is not active." }, 403, request, env, true);
+      }
+      const delResp = await fetch(
         `${env.SUPABASE_URL}/rest/v1/user_blocks?blocker_id=eq.${encodeURIComponent(user.id)}&blocked_id=eq.${encodeURIComponent(blockedId)}`,
-        { method: "DELETE", headers: serviceHeaders(env, authHeader) },
+        { method: "DELETE", headers: serviceHeaders(env) },
       );
+      if (!delResp.ok) {
+        return json({ error: "Failed to unblock user." }, 502, request, env, true);
+      }
       return json({ unblocked: true, blockedId }, 200, request, env, true);
     }
 
     // 13. Moderation queue & safely recoverable auditable actions (moderator/admin ONLY)
     if (path === "/api/moderation/queue" && method === "GET") {
+      const cfgErr = ensureServiceRoleConfigured(request, env, true);
+      if (cfgErr) return cfgErr;
       const user = await verifySupabaseUser(authHeader, env);
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
-      const profile = await fetchProfile(user.id, env, authHeader);
+      const profile = await fetchProfile(user.id, env);
+      if (!isAccountActive(profile)) {
+        return json({ error: "Your account is not active." }, 403, request, env, true);
+      }
       if (profile?.role !== "moderator" && profile?.role !== "admin") {
         return json({ error: "Moderator privileges required." }, 403, request, env, true);
       }
       const resp = await fetch(
         `${env.SUPABASE_URL}/rest/v1/community_wallpapers?moderation_status=eq.PENDING_REVIEW&select=id,owner_id,title,description,category_id,tags,media_type,object_key,preview_key,moderation_status,visibility,created_at,profiles(display_name),wallpaper_rights(license_name,declaration_version,terms_version)&order=created_at.asc&limit=50`,
-        { headers: serviceHeaders(env, authHeader) },
+        { headers: serviceHeaders(env) },
       );
       if (!resp.ok) return json({ error: "Failed to load moderation queue." }, 502, request, env, true);
       const rows = await resp.json().catch(() => []);
@@ -1082,9 +1110,14 @@ export default {
     }
 
     if (path === "/api/moderation/actions" && method === "POST") {
+      const cfgErr = ensureServiceRoleConfigured(request, env, true);
+      if (cfgErr) return cfgErr;
       const user = await verifySupabaseUser(authHeader, env);
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
-      const profile = await fetchProfile(user.id, env, authHeader);
+      const profile = await fetchProfile(user.id, env);
+      if (!isAccountActive(profile)) {
+        return json({ error: "Your account is not active." }, 403, request, env, true);
+      }
       if (profile?.role !== "moderator" && profile?.role !== "admin") {
         return json({ error: "Moderator privileges required." }, 403, request, env, true);
       }

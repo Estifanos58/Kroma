@@ -51,6 +51,7 @@ class LocalLibraryBackupIntegrationTest {
             favoriteDao = db.favoriteDao(),
             historyDao = db.historyDao(),
             downloadDao = db.downloadDao(),
+            database = db,
         )
     }
 
@@ -150,6 +151,7 @@ class LocalLibraryBackupIntegrationTest {
 
         val secondRestore = repo.importCollectionsMetadataJson(backupJson).getOrThrow()
         assertEquals(0, secondRestore.collectionsRestored)
+        assertEquals(0, secondRestore.itemsLinked)
         assertEquals(0, secondRestore.favoritesRestored)
         assertEquals(1, db.collectionDao().getAllCollections().size)
     }

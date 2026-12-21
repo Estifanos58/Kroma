@@ -98,8 +98,8 @@ class OpenverseProvider(
     }
 
     private fun OpenverseImageDto.toDomain(categoryId: String?): Wallpaper? {
-        val rawUrl = url?.takeIf { LicensePolicy.isSafeHttpUrl(it) } ?: return null
-        val thumb = thumbnail?.takeIf { LicensePolicy.isSafeHttpUrl(it) } ?: rawUrl
+        val rawUrl = LicensePolicy.normalizeMediaUrl(url) ?: return null
+        val thumb = LicensePolicy.normalizeMediaUrl(thumbnail) ?: rawUrl
         val displayTitle = title?.takeIf { it.isNotBlank() }?.trim() ?: "Openverse Artwork"
         val versionSuffix = licenseVersion?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
         val rawName = license?.let { "CC ${it.uppercase()}$versionSuffix" }?.replace("CC CC0", "CC0")?.replace("CC PDM", "Public Domain")
@@ -124,7 +124,7 @@ class OpenverseProvider(
             creator = creator?.takeIf { it.isNotBlank() } ?: "Unknown creator",
             tags = tags?.mapNotNull { it.name?.trim() }?.filter { it.isNotEmpty() }?.take(12).orEmpty(),
             categoryIds = listOfNotNull(categoryId),
-            previewUri = rawUrl,
+            previewUri = thumb,
             thumbnailUri = thumb,
             downloadUri = rawUrl,
             sourcePageUri = foreignLandingUrl?.takeIf { LicensePolicy.isSafeHttpUrl(it) }.orEmpty(),

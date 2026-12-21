@@ -65,8 +65,8 @@ class SmithsonianProvider(
             val media = row.content?.descriptiveNonRepeating?.online_media?.media
                 ?.firstOrNull { it.usage?.access.equals("CC0", true) && it.type.equals("Images", true) }
                 ?: return@mapNotNull null
-            val url = media.content?.takeIf { LicensePolicy.isSafeHttpUrl(it) } ?: return@mapNotNull null
-            val thumb = media.thumbnail?.takeIf { LicensePolicy.isSafeHttpUrl(it) } ?: url
+            val url = LicensePolicy.normalizeMediaUrl(media.content) ?: return@mapNotNull null
+            val thumb = LicensePolicy.normalizeMediaUrl(media.thumbnail) ?: url
             val license = LicensePolicy.evaluate(
                 rawSlug = "cc0",
                 rawName = "CC0 1.0 Public Domain",
@@ -148,8 +148,8 @@ class EuropeanaProvider(
                 creator = item.dcCreator?.firstOrNull(),
                 title = item.title?.firstOrNull(),
             ) ?: return@mapNotNull null
-            val preview = item.edmPreview?.firstOrNull()?.takeIf { LicensePolicy.isSafeHttpUrl(it) } ?: return@mapNotNull null
-            val original = item.edmIsShownBy?.firstOrNull()?.takeIf { LicensePolicy.isSafeHttpUrl(it) } ?: preview
+            val preview = LicensePolicy.normalizeMediaUrl(item.edmPreview?.firstOrNull()) ?: return@mapNotNull null
+            val original = LicensePolicy.normalizeMediaUrl(item.edmIsShownBy?.firstOrNull()) ?: preview
             Wallpaper(
                 id = "europeana:${item.id}",
                 providerId = providerId,

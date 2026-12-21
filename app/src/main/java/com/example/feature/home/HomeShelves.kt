@@ -27,13 +27,13 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ViewQuilt
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Forest
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Spa
-import androidx.compose.material.icons.rounded.ViewQuilt
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -57,13 +57,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.example.domain.model.MediaType
 import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperCategories
 import com.example.domain.model.WallpaperCategory
 import com.example.domain.policy.DominantColorBucket
+import com.example.ui.components.KromaArtworkImage
 import com.example.ui.components.SourcePill
 import kotlin.math.absoluteValue
 
@@ -114,7 +113,7 @@ val kromaMoodShelves = listOf(
         title = "Brutalist Forms",
         subtitle = "Light & geometry",
         categoryId = "architecture",
-        icon = Icons.Rounded.ViewQuilt,
+        icon = Icons.AutoMirrored.Rounded.ViewQuilt,
         startColor = 0xFF15121F,
         endColor = 0xFF2B2142,
         accentColor = 0xFFB39DFF,
@@ -264,13 +263,11 @@ private fun HeroCarouselSlide(
         ),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(wallpaper.previewUri)
-                    .crossfade(320)
-                    .build(),
+            KromaArtworkImage(
+                model = wallpaper.previewUri,
                 contentDescription = wallpaper.title,
                 contentScale = ContentScale.Crop,
+                crossfadeMs = 320,
                 modifier = Modifier.fillMaxSize(),
             )
             Box(

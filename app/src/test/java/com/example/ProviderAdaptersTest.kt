@@ -137,6 +137,7 @@ class ProviderAdaptersTest {
                           {
                             "nasa_id": "PIA001",
                             "title": "Carina Nebula",
+                            "description": "Video Credit: NASA/GSFC. Public domain space imagery.",
                             "media_type": "video",
                             "center": "GSFC",
                             "keywords": ["nebula", "jwst"]

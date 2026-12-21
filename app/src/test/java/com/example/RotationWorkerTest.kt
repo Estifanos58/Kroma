@@ -300,6 +300,61 @@ class RotationWorkerTest {
         assertEquals("Could not rotate", errSub)
     }
 
+    @Test
+    fun `manual rotation with persistSchedule false never creates or mutates saved schedule`() = runTest {
+        var saveCalled = false
+        val executor = RotationExecutor(
+            RotationDependencies(
+                loadSchedule = { sampleSchedule(enabled = false, paused = true) },
+                saveSchedule = { saveCalled = true },
+                loadSettings = { AppSettings() },
+                loadPlaylist = { RotationPlaylist("p1", "AMOLED", true, listOf("a1"), emptySet(), 0L) },
+                loadLocalImages = { listOf(sampleWallpaper("a1", "Night", categoryIds = listOf("dark_amoled"), path = "/tmp/a1.jpg")) },
+                fileExists = { true },
+                isNetworkAllowed = { false },
+                fetchAndDownloadAmoled = { null },
+                applyWallpaper = { _, target -> ApplyWallpaperResult.Success("ok", target) },
+                recordAppliedHistory = { _, _, _ -> },
+                notifyApplied = { _, _ -> },
+                refreshWidget = { _, _ -> },
+                nowMs = { noonMs },
+                timeZone = utc,
+            ),
+        )
+        val outcome = executor.execute(
+            ignoreScheduleWindow = true,
+            ignoreEnabledState = true,
+            persistSchedule = false,
+        )
+        assertTrue(outcome is RotationExecutionOutcome.Applied)
+        assertFalse(saveCalled)
+    }
+
+    @Test
+    fun `overnight window and 15m 3h intervals compute accurately`() {
+        val req15 = RotationScheduler.buildPeriodicRequest(sampleSchedule(interval = RotationInterval.FIFTEEN_MINUTES))
+        assertEquals(15 * 60_000L, req15.workSpec.intervalDuration)
+        val req3h = RotationScheduler.buildPeriodicRequest(sampleSchedule(interval = RotationInterval.THREE_HOURS))
+        assertEquals(180 * 60_000L, req3h.workSpec.intervalDuration)
+
+        assertTrue(com.example.domain.policy.RotationLogic.isWithinScheduleWindow(23, 22, 7))
+        assertTrue(com.example.domain.policy.RotationLogic.isWithinScheduleWindow(2, 22, 7))
+        assertFalse(com.example.domain.policy.RotationLogic.isWithinScheduleWindow(12, 22, 7))
+
+        val nextFromNoon = com.example.domain.policy.RotationLogic.calculateNextRunAt(
+            nowMs = noonMs,
+            interval = RotationInterval.ONE_HOUR,
+            windowStartHour = 22,
+            windowEndHour = 7,
+            timeZone = utc,
+        )
+        val expected22 = Calendar.getInstance(utc).apply {
+            set(2026, Calendar.DECEMBER, 21, 22, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        assertEquals(expected22, nextFromNoon)
+    }
+
     private fun sampleSchedule(
         enabled: Boolean = true,
         paused: Boolean = false,

@@ -64,15 +64,17 @@ class DownloadManagerRepository(
         }
 
         val downloadsDir = File(context.filesDir, "downloads").apply { mkdirs() }
-        val ext = when {
-            wallpaper.mimeType.contains("png") -> "png"
-            wallpaper.mimeType.contains("webp") -> "webp"
-            wallpaper.mimeType.contains("mp4") -> "mp4"
-            wallpaper.mimeType.contains("webm") -> "webm"
+        val normalizedHintMime = com.example.platform.media.MediaSignatureValidator.normalizeMime(wallpaper.mimeType)
+        val initialExt = when (normalizedHintMime) {
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "video/mp4" -> "mp4"
+            "video/webm" -> "webm"
+            "image/jpeg" -> "jpg"
             else -> if (wallpaper.mediaType == MediaType.VIDEO) "mp4" else "jpg"
         }
         val safeName = wallpaper.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-        val destFile = File(downloadsDir, "$safeName.$ext")
+        val destFile = File(downloadsDir, "$safeName.$initialExt")
         val downloadId = existing?.id ?: UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
 
@@ -95,7 +97,7 @@ class DownloadManagerRepository(
         )
 
         val request = Request.Builder().url(url).build()
-        val tempFile = File(downloadsDir, "$safeName.$ext.part")
+        val tempFile = File(downloadsDir, "$safeName.$initialExt.part")
         try {
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
@@ -125,7 +127,18 @@ class DownloadManagerRepository(
                 } else {
                     MediaPolicy.DEFAULT_MAX_IMAGE_BYTES * 2
                 }
-                val body = response.body ?: return@withContext Result.failure(IllegalStateException("Empty response body"))
+                val body = response.body ?: throw IllegalStateException("Empty response body.")
+                val responseMime = com.example.platform.media.MediaSignatureValidator.normalizeMime(
+                    response.header("Content-Type"),
+                )
+                if (responseMime.isNotEmpty() &&
+                    responseMime != "application/octet-stream" &&
+                    responseMime != "binary/octet-stream" &&
+                    !com.example.platform.media.MediaSignatureValidator.isSupportedMime(responseMime)
+                ) {
+                    throw IllegalArgumentException("Unsupported server Content-Type ($responseMime).")
+                }
+
                 val total = body.contentLength().takeIf { it > 0 } ?: wallpaper.fileSizeBytes
                 if (total > maxDownloadBytes) {
                     throw IllegalArgumentException(
@@ -171,9 +184,24 @@ class DownloadManagerRepository(
                         }
                     }
                 }
-                if (destFile.exists()) destFile.delete()
-                if (!tempFile.renameTo(destFile)) {
-                    tempFile.copyTo(destFile, overwrite = true)
+                if (copied <= 0L || !tempFile.exists() || tempFile.length() <= 0L) {
+                    tempFile.delete()
+                    throw IllegalStateException("Downloaded file was empty (0 bytes).")
+                }
+
+                // Verify actual binary magic-byte signature instead of trusting headers/extensions
+                val sig = com.example.platform.media.MediaSignatureValidator.validateFile(
+                    file = tempFile,
+                    expectedVideo = wallpaper.mediaType == MediaType.VIDEO,
+                ).getOrElse { err ->
+                    tempFile.delete()
+                    throw err
+                }
+                val finalDestFile = File(downloadsDir, "$safeName.${sig.extension}")
+                if (finalDestFile.exists()) finalDestFile.delete()
+                if (destFile != finalDestFile && destFile.exists()) destFile.delete()
+                if (!tempFile.renameTo(finalDestFile)) {
+                    tempFile.copyTo(finalDestFile, overwrite = true)
                     tempFile.delete()
                 }
 
@@ -183,29 +211,29 @@ class DownloadManagerRepository(
                 var dominantColor = wallpaper.dominantColor
                 if (wallpaper.mediaType == MediaType.VIDEO) {
                     val posterFile = MediaInspectorAndImporter.posterFileFor(context, wallpaper.id)
-                    if (MediaInspectorAndImporter.extractVideoPoster(destFile, posterFile)) {
+                    if (MediaInspectorAndImporter.extractVideoPoster(finalDestFile, posterFile)) {
                         dominantColor = DominantColorExtractor.extractFromFile(posterFile) ?: dominantColor
                     }
                 } else {
-                    val normRes = WallpaperApplyManager.ensureUprightKeepingOriginal(destFile, wallpaper.mimeType)
+                    val normRes = WallpaperApplyManager.ensureUprightKeepingOriginal(finalDestFile, sig.mimeType)
                     if (normRes.isSuccess) {
                         val (nw, nh) = normRes.getOrThrow()
                         finalW = nw
                         finalH = nh
                     } else {
-                        val size = WallpaperApplyManager.readImageSizeWithExif(destFile)
+                        val size = WallpaperApplyManager.readImageSizeWithExif(finalDestFile)
                         if (size != null) {
                             finalW = size.first
                             finalH = size.second
                         }
                     }
-                    dominantColor = DominantColorExtractor.extractFromFile(destFile) ?: dominantColor
+                    dominantColor = DominantColorExtractor.extractFromFile(finalDestFile) ?: dominantColor
                 }
 
-                val finalSize = destFile.length().coerceAtLeast(copied)
+                val finalSize = finalDestFile.length().coerceAtLeast(copied)
                 wallpaperDao.updateDownloadedMetadata(
                     id = wallpaper.id,
-                    path = destFile.absolutePath,
+                    path = finalDestFile.absolutePath,
                     width = finalW,
                     height = finalH,
                     aspectRatio = if (finalH > 0) finalW.toFloat() / finalH.toFloat() else wallpaper.aspectRatio,
@@ -220,7 +248,7 @@ class DownloadManagerRepository(
                         mediaId = wallpaper.id,
                         title = wallpaper.title,
                         thumbnailUri = wallpaper.thumbnailUri,
-                        destinationPath = destFile.absolutePath,
+                        destinationPath = finalDestFile.absolutePath,
                         state = DownloadState.COMPLETED.name,
                         progress = 100,
                         totalBytes = total.coerceAtLeast(finalSize),
@@ -230,8 +258,8 @@ class DownloadManagerRepository(
                         errorCode = null,
                     ),
                 )
-                onCompleted?.invoke(destFile)
-                Result.success(destFile)
+                onCompleted?.invoke(finalDestFile)
+                Result.success(finalDestFile)
             }
         } catch (ce: CancellationException) {
             tempFile.delete()

@@ -24,6 +24,9 @@ interface WallpaperDao {
     @Query("DELETE FROM wallpapers WHERE id = :id")
     suspend fun deleteById(id: String)
 
+    @Query("SELECT * FROM wallpapers ORDER BY retrievedAt DESC LIMIT :limit")
+    suspend fun getRecent(limit: Int = 40): List<WallpaperEntity>
+
     @Query("SELECT * FROM wallpapers WHERE localFilePath IS NOT NULL AND localFilePath != '' ORDER BY retrievedAt DESC")
     suspend fun getDownloaded(): List<WallpaperEntity>
 

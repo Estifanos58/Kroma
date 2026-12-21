@@ -30,17 +30,21 @@ class KromaWallpaperWidgetProvider : AppWidgetProvider() {
             Thread {
                 try {
                     runBlocking {
-                        val db = KromaDatabase.getInstance(context.applicationContext)
-                        val schedule = db.playlistDao().getSchedule()?.toDomain()
-                        val playlist = schedule?.let { db.playlistDao().getById(it.playlistId)?.toDomain() }
-                        val candidateId = playlist?.itemIds?.shuffled()?.firstOrNull()
-                        val entity = candidateId?.let { db.wallpaperDao().getById(it) }
-                        val file = entity?.localFilePath?.let { File(it) }
-                        if (entity != null && file != null && file.exists()) {
-                            WallpaperApplyManager(context).applyStaticWallpaper(file, schedule.target)
-                            requestRefresh(context, entity.title, file.absolutePath)
+                        val appCtx = context.applicationContext
+                        val outcome = runCatching {
+                            com.example.platform.scheduling.WallpaperRotationWorker.createExecutor(
+                                appContext = appCtx,
+                                useDefaultScheduleIfMissing = true,
+                            ).execute(
+                                ignoreScheduleWindow = true,
+                                ignoreEnabledState = true,
+                                persistSchedule = false,
+                            )
+                        }.getOrNull()
+                        if (outcome is com.example.platform.scheduling.RotationExecutionOutcome.Applied) {
+                            requestRefresh(appCtx, outcome.title, outcome.filePath)
                         } else {
-                            requestRefresh(context, "Kroma", null)
+                            requestRefresh(appCtx, "Kroma", null)
                         }
                     }
                 } finally {

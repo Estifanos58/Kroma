@@ -138,6 +138,7 @@ describe("Kroma Cloudflare Worker Security & Reliability", () => {
     globalThis.fetch = async (url) => {
       if (url.includes("/auth/v1/user")) return jsonResp({ id: "user-1", email: "u@test.dev" });
       if (url.includes("/rest/v1/profiles")) return jsonResp([{ id: "user-1", role: "user", account_state: "active" }]);
+      if (url.includes("/rest/v1/rpc/")) return new Response("missing", { status: 404 });
       if (url.includes("/rest/v1/community_wallpapers")) return new Response("err", { status: 503 });
       return jsonResp([]);
     };
@@ -155,6 +156,7 @@ describe("Kroma Cloudflare Worker Security & Reliability", () => {
     globalThis.fetch = async (url) => {
       if (url.includes("/auth/v1/user")) return jsonResp({ id: "user-1", email: "u@test.dev" });
       if (url.includes("/rest/v1/profiles")) return jsonResp([{ id: "user-1", role: "user", account_state: "active" }]);
+      if (url.includes("/rest/v1/rpc/")) return new Response("missing", { status: 404 });
       if (url.includes("/rest/v1/community_wallpapers") && url.includes("select=id")) {
         return jsonResp([{ id: "w1" }], 200, { "content-range": "0-0/1" });
       }
@@ -178,6 +180,7 @@ describe("Kroma Cloudflare Worker Security & Reliability", () => {
     const patchedStatuses = [];
     globalThis.fetch = async (url, init = {}) => {
       if (url.includes("/auth/v1/user")) return jsonResp({ id: "user-1" });
+      if (url.includes("/rest/v1/profiles")) return jsonResp([{ id: "user-1", role: "user", account_state: "active" }]);
       if (url.includes("/rest/v1/upload_sessions") && init.method === "PATCH") {
         patchedStatuses.push(JSON.parse(init.body).status);
         return jsonResp({});
@@ -289,6 +292,7 @@ describe("Kroma Cloudflare Worker Security & Reliability", () => {
 
     globalThis.fetch = async (url, init = {}) => {
       if (url.includes("/auth/v1/user")) return jsonResp({ id: "u1" });
+      if (url.includes("/rest/v1/profiles")) return jsonResp([{ id: "u1", role: "user", account_state: "active" }]);
       if (url.includes("/rest/v1/upload_sessions") && init.method === "PATCH") {
         sessionStatus = JSON.parse(init.body).status;
         return jsonResp({});
@@ -372,5 +376,108 @@ describe("Kroma Cloudflare Worker Security & Reliability", () => {
     }), env);
     assert.equal(res.status, 502);
     assert.notEqual(await bucket.head("public/u1/keep.jpg"), null);
+  });
+
+  it("refuses privileged operations when SUPABASE_SERVICE_ROLE_KEY is missing", async () => {
+    const noServiceEnv = makeEnv(bucket, { SUPABASE_SERVICE_ROLE_KEY: "" });
+    const req = new Request("https://worker.test/api/upload-sessions", {
+      method: "POST",
+      headers: { Authorization: "Bearer tok", "Content-Type": "application/json" },
+      body: JSON.stringify({ mime_type: "image/jpeg", size_bytes: 1024, terms_accepted: true, terms_version: TERMS_VERSION }),
+    });
+    const res = await worker.fetch(req, noServiceEnv);
+    assert.equal(res.status, 503);
+
+    const blocksRes = await worker.fetch(new Request("https://worker.test/api/blocks", {
+      headers: { Authorization: "Bearer tok" },
+    }), noServiceEnv);
+    assert.equal(blocksRes.status, 503);
+  });
+
+  it("rejects suspended, banned, or missing accounts across authenticated endpoints", async () => {
+    let profileRows = [{ id: "u1", role: "user", account_state: "suspended" }];
+    globalThis.fetch = async (url) => {
+      if (url.includes("/auth/v1/user")) return jsonResp({ id: "u1" });
+      if (url.includes("/rest/v1/profiles")) return jsonResp(profileRows);
+      return jsonResp([]);
+    };
+
+    const suspendedRes = await worker.fetch(new Request("https://worker.test/api/blocks", {
+      method: "POST",
+      headers: { Authorization: "Bearer tok", "Content-Type": "application/json" },
+      body: JSON.stringify({ blocked_id: "66666666-6666-6666-6666-666666666666" }),
+    }), env);
+    assert.equal(suspendedRes.status, 403);
+
+    profileRows = [{ id: "u1", role: "moderator", account_state: "banned" }];
+    const bannedModRes = await worker.fetch(new Request("https://worker.test/api/moderation/queue", {
+      headers: { Authorization: "Bearer tok" },
+    }), env);
+    assert.equal(bannedModRes.status, 403);
+
+    profileRows = [];
+    const missingProfileRes = await worker.fetch(new Request("https://worker.test/api/me", {
+      headers: { Authorization: "Bearer tok" },
+    }), env);
+    assert.equal(missingProfileRes.status, 403);
+  });
+
+  it("uses atomic kroma_reserve_upload_session RPC and maps quota/storage errors", async () => {
+    let rpcPayload = { ok: true, status: 201 };
+    globalThis.fetch = async (url) => {
+      if (url.includes("/auth/v1/user")) return jsonResp({ id: "u1", email: "u@test.dev" });
+      if (url.includes("/rest/v1/profiles")) return jsonResp([{ id: "u1", role: "user", account_state: "active" }]);
+      if (url.includes("/rest/v1/rpc/kroma_reserve_upload_session")) return jsonResp(rpcPayload);
+      return jsonResp([]);
+    };
+
+    const makeReq = () => new Request("https://worker.test/api/upload-sessions", {
+      method: "POST",
+      headers: { Authorization: "Bearer tok", "Content-Type": "application/json" },
+      body: JSON.stringify({ mime_type: "image/jpeg", size_bytes: 2048, terms_accepted: true, terms_version: TERMS_VERSION }),
+    });
+
+    const okRes = await worker.fetch(makeReq(), env);
+    assert.equal(okRes.status, 201);
+    const okBody = await okRes.json();
+    assert.match(okBody.sessionId, /^[0-9a-f-]{36}$/i);
+
+    rpcPayload = { ok: false, status: 429, error: "Daily upload limit reached." };
+    const quotaRes = await worker.fetch(makeReq(), env);
+    assert.equal(quotaRes.status, 429);
+
+    rpcPayload = { ok: false, status: 503, error: "Community storage safety threshold reached." };
+    const storageRes = await worker.fetch(makeReq(), env);
+    assert.equal(storageRes.status, 503);
+  });
+
+  it("paginates storage calculation across multiple Range pages on /api/status", async () => {
+    const wpPage1 = Array.from({ length: 500 }, () => ({ size_bytes: 2_000_000 }));
+    const wpPage2 = [{ size_bytes: 500_000 }];
+    let wpCalls = 0;
+
+    globalThis.fetch = async (url, init = {}) => {
+      if (url.includes("/rest/v1/rpc/kroma_project_storage_bytes")) {
+        return new Response("missing rpc", { status: 404 });
+      }
+      if (url.includes("/rest/v1/community_wallpapers")) {
+        wpCalls++;
+        const range = init.headers?.Range || "";
+        if (range === "0-499") return jsonResp(wpPage1);
+        if (range === "500-999") return jsonResp(wpPage2);
+        return jsonResp([]);
+      }
+      if (url.includes("/rest/v1/upload_sessions")) {
+        return jsonResp([{ expected_size_bytes: 250_000, poster_size_bytes: 50_000 }]);
+      }
+      return jsonResp([]);
+    };
+
+    const res = await worker.fetch(new Request("https://worker.test/api/status"), env);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(wpCalls, 2);
+    assert.equal(body.storageUsedBytes, 1_000_800_000);
+    assert.equal(body.storageCheckFailed, false);
   });
 });

@@ -82,6 +82,7 @@ class RotationExecutor(private val deps: RotationDependencies) {
     suspend fun execute(
         ignoreScheduleWindow: Boolean = false,
         ignoreEnabledState: Boolean = false,
+        persistSchedule: Boolean = true,
     ): RotationExecutionOutcome {
         val schedule = deps.loadSchedule() ?: return RotationExecutionOutcome.Skipped("No schedule configured.")
         if (!ignoreEnabledState && !schedule.enabled) return RotationExecutionOutcome.Skipped("Rotation is disabled.")
@@ -105,7 +106,9 @@ class RotationExecutor(private val deps: RotationDependencies) {
                 windowEndHour = schedule.scheduleWindowEndHour,
                 timeZone = deps.timeZone,
             )
-            deps.saveSchedule(schedule.copy(nextApproximateRunAt = nextRun))
+            if (persistSchedule) {
+                deps.saveSchedule(schedule.copy(nextApproximateRunAt = nextRun))
+            }
             return RotationExecutionOutcome.Skipped("Outside active rotation window.")
         }
 
@@ -181,14 +184,16 @@ class RotationExecutor(private val deps: RotationDependencies) {
                     windowEndHour = schedule.scheduleWindowEndHour,
                     timeZone = deps.timeZone,
                 )
-                deps.saveSchedule(
-                    schedule.copy(
-                        lastAppliedId = chosen.id,
-                        lastAppliedAt = now,
-                        nextApproximateRunAt = nextRun,
-                        recentAppliedIds = recent,
-                    ),
-                )
+                if (persistSchedule) {
+                    deps.saveSchedule(
+                        schedule.copy(
+                            lastAppliedId = chosen.id,
+                            lastAppliedAt = now,
+                            nextApproximateRunAt = nextRun,
+                            recentAppliedIds = recent,
+                        ),
+                    )
+                }
                 deps.recordAppliedHistory(chosen.id, applyResult.appliedTarget, now)
                 deps.notifyApplied(settings, chosen.title)
                 deps.refreshWidget(chosen.title, filePath)

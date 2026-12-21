@@ -59,13 +59,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.domain.model.RotationInterval
 import com.example.domain.model.RotationPlaylist
 import com.example.domain.model.RotationSchedule
 import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperTarget
 import com.example.domain.policy.RotationLogic
+import com.example.ui.components.KromaArtworkImage
 import com.example.ui.components.KromaGlassCard
 import java.io.File
 import java.text.SimpleDateFormat
@@ -281,8 +281,8 @@ internal fun AutoChangerSection(
                                 excludedIds = if (checked) excludedIds - itemId else excludedIds + itemId
                             },
                         )
-                        AsyncImage(
-                            model = wp.localFilePath?.let { File(it) } ?: wp.thumbnailUri,
+                        KromaArtworkImage(
+                            model = wp.localFilePath?.takeIf { File(it).exists() }?.let { File(it) } ?: wp.thumbnailUri,
                             contentDescription = wp.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)),

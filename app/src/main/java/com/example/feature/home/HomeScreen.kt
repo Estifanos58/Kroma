@@ -22,17 +22,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ViewQuilt
+import androidx.compose.material.icons.rounded.AutoMode
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Spa
-import androidx.compose.material.icons.rounded.ViewQuilt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,7 +73,7 @@ private val quickModes = listOf(
     QuickMode("AMOLED", Icons.Rounded.DarkMode, "dark_amoled"),
     QuickMode("Space", Icons.Rounded.RocketLaunch, "space"),
     QuickMode("Minimal", Icons.Rounded.Spa, "minimalist"),
-    QuickMode("Architecture", Icons.Rounded.ViewQuilt, "architecture"),
+    QuickMode("Architecture", Icons.AutoMirrored.Rounded.ViewQuilt, "architecture"),
 )
 
 @Composable
@@ -81,10 +84,13 @@ fun HomeScreen(
     spaceFeed: List<Wallpaper>,
     isLoading: Boolean,
     issues: List<ProviderIssue>,
+    isShowingCached: Boolean = false,
     favoriteIds: Set<String>,
     onRefresh: () -> Unit,
+    onRetryProvider: (String) -> Unit = { onRefresh() },
     onRandomClick: () -> Unit,
     onCommunityClick: () -> Unit,
+    onOpenAutoRotation: () -> Unit = {},
     onCategoryClick: (WallpaperCategory) -> Unit,
     onColorClick: (DominantColorBucket) -> Unit = {},
     onWallpaperClick: (Wallpaper) -> Unit,
@@ -170,6 +176,13 @@ fun HomeScreen(
                             modifier = Modifier.testTag("home_community_button"),
                         )
                         KromaGlassIconButton(
+                            icon = Icons.Rounded.AutoMode,
+                            contentDescription = "Auto-Rotation",
+                            onClick = onOpenAutoRotation,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                            modifier = Modifier.testTag("home_auto_rotation_button"),
+                        )
+                        KromaGlassIconButton(
                             icon = Icons.Rounded.Refresh,
                             contentDescription = "Refresh feed",
                             onClick = onRefresh,
@@ -180,14 +193,74 @@ fun HomeScreen(
                 }
             }
 
-            // Issues banner (offline / rate limited)
+            // Cached fallback notice
+            if (isShowingCached && (heroSlides.isNotEmpty() || featured.isNotEmpty() || latest.isNotEmpty())) {
+                item {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .testTag("home_cached_banner"),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
+                        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudOff,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Showing saved wallpapers while live sources reconnect.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onRefresh) {
+                                Text("Retry", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Per-source issues (never mark whole app offline for one failing provider)
             if (issues.isNotEmpty()) {
                 item {
-                    IssueBanner(
-                        message = issues.first().message,
-                        onRetry = onRefresh,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .testTag("home_provider_issues"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        issues.forEach { issue ->
+                            IssueBanner(
+                                message = issue.message,
+                                onRetry = { onRetryProvider(issue.providerId) },
+                                modifier = Modifier.testTag("home_issue_${issue.providerId}"),
+                            )
+                        }
+                        if (issues.size > 1) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                TextButton(
+                                    onClick = onRefresh,
+                                    modifier = Modifier.testTag("home_retry_all_button"),
+                                ) {
+                                    Text("Retry all sources", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -385,10 +458,23 @@ fun HomeScreen(
             }
 
             if (!isLoading && heroSlides.isEmpty() && featured.isEmpty() && latest.isEmpty()) {
+                val allOffline = issues.isNotEmpty() && issues.all { it.isOffline }
+                val hasRateLimit = issues.any { it.isRateLimited }
+                val emptyTitle = when {
+                    allOffline -> "No internet connection"
+                    hasRateLimit -> "Open sources are resting"
+                    issues.isNotEmpty() -> "Sources temporarily unavailable"
+                    else -> "No wallpapers loaded yet"
+                }
+                val emptySubtitle = when {
+                    allOffline -> "Live discovery couldn't reach open-media sources. Your private Library, imports, editor, and playlists still work offline."
+                    hasRateLimit -> "Providers hit a temporary rate limit or cooldown. Tap Retry to probe them again."
+                    else -> "Tap Retry to refresh Openverse, Wikimedia Commons, and NASA."
+                }
                 item {
                     EmptyGalleryState(
-                        title = "You're offline or sources are resting",
-                        subtitle = "Your private Library, imports, editor, and playlists still work completely offline.",
+                        title = emptyTitle,
+                        subtitle = emptySubtitle,
                         actionLabel = "Retry discovery",
                         onAction = onRefresh,
                     )

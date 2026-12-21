@@ -119,12 +119,9 @@ class MediaInspectorAndImporter(private val context: Context) {
             return@withContext ImportResult.Rejected(validation.errorMessage ?: "Unsupported media.")
         }
 
-        val ext = when {
-            mime.contains("png") -> "png"
-            mime.contains("webp") -> "webp"
-            mime.contains("mp4") -> "mp4"
-            mime.contains("webm") -> "webm"
-            else -> if (isVideo) "mp4" else "jpg"
+        val normMime = MediaSignatureValidator.normalizeMime(mime)
+        if (normMime.isNotEmpty() && !MediaSignatureValidator.isSupportedMime(normMime)) {
+            return@withContext ImportResult.Rejected("Unsupported media MIME type: $normMime. Allowed: JPEG, PNG, WebP, MP4, WebM.")
         }
 
         val maxBytes = if (isVideo) {
@@ -135,19 +132,34 @@ class MediaInspectorAndImporter(private val context: Context) {
 
         val id = "local:${UUID.randomUUID()}"
         val importsDir = File(context.filesDir, "imports").apply { mkdirs() }
-        val destFile = File(importsDir, "${id.replace(':', '_')}.$ext")
+        val tempFile = File(importsDir, "${id.replace(':', '_')}.part")
 
         val copiedResult = try {
             resolver.openInputStream(uri)?.use { input ->
-                copyStreamWithByteLimit(input, destFile, maxBytes)
+                copyStreamWithByteLimit(input, tempFile, maxBytes)
             } ?: return@withContext ImportResult.Rejected("Unable to read selected file.")
         } catch (e: Exception) {
-            destFile.delete()
+            tempFile.delete()
             return@withContext ImportResult.Rejected("Failed to copy media into private storage: ${e.message}")
         }
         val copiedBytes = copiedResult.getOrElse { err ->
-            destFile.delete()
+            tempFile.delete()
             return@withContext ImportResult.Rejected(err.message ?: "File exceeds maximum allowed size.")
+        }
+
+        val sig = MediaSignatureValidator.validateFile(
+            file = tempFile,
+            expectedVideo = isVideo,
+            declaredMime = normMime.ifBlank { null },
+        ).getOrElse { err ->
+            tempFile.delete()
+            return@withContext ImportResult.Rejected(err.message ?: "Unsupported or corrupted media file.")
+        }
+        val destFile = File(importsDir, "${id.replace(':', '_')}.${sig.extension}")
+        if (destFile.exists()) destFile.delete()
+        if (!tempFile.renameTo(destFile)) {
+            tempFile.copyTo(destFile, overwrite = true)
+            tempFile.delete()
         }
 
         var warning = validation.warningMessage
@@ -165,7 +177,7 @@ class MediaInspectorAndImporter(private val context: Context) {
             }
         } else {
             // Keeps untouched byte-for-byte original when EXIF rotation requires a derivative copy
-            val normRes = WallpaperApplyManager.ensureUprightKeepingOriginal(destFile, mime)
+            val normRes = WallpaperApplyManager.ensureUprightKeepingOriginal(destFile, sig.mimeType)
             if (normRes.isSuccess) {
                 val (nw, nh) = normRes.getOrThrow()
                 width = nw
@@ -184,7 +196,7 @@ class MediaInspectorAndImporter(private val context: Context) {
             managedFilePath = destFile.absolutePath,
             mediaType = mediaType.name,
             title = displayName.substringBeforeLast(".").ifBlank { "Imported Media" },
-            mimeType = mime.ifBlank { if (isVideo) "video/mp4" else "image/jpeg" },
+            mimeType = sig.mimeType,
             width = width,
             height = height,
             durationMs = durationMs,

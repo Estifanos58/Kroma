@@ -139,6 +139,43 @@ object LicensePolicy {
         }
     }
 
+    private val httpsUpgradableHosts = setOf(
+        "upload.wikimedia.org",
+        "commons.wikimedia.org",
+        "images-assets.nasa.gov",
+        "images-api.nasa.gov",
+        "api.openverse.org",
+        "live.staticflickr.com",
+        "images.unsplash.com",
+    )
+
+    /**
+     * Returns an Android-cleartext-safe media URL.
+     * - Allows `https://` directly.
+     * - Upgrades known HTTPS-capable open-media hosts from `http://` to `https://`.
+     * - Allows loopback (`127.0.0.1` / `localhost`) for MockWebServer tests.
+     * - Rejects other cleartext `http://` URLs that `usesCleartextTraffic="false"` blocks at runtime.
+     */
+    fun normalizeMediaUrl(url: String?): String? {
+        if (url.isNullOrBlank()) return null
+        val trimmed = url.trim()
+        return try {
+            val uri = URI(trimmed)
+            val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
+            val host = uri.host?.lowercase(Locale.US)?.takeIf { it.isNotBlank() } ?: return null
+            when {
+                scheme == "https" -> trimmed
+                scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1") -> trimmed
+                scheme == "http" && httpsUpgradableHosts.any { host == it || host.endsWith(".$it") } -> {
+                    trimmed.replaceFirst(Regex("(?i)^http://"), "https://")
+                }
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun stripHtml(input: String?): String {
         if (input.isNullOrBlank()) return ""
         return input

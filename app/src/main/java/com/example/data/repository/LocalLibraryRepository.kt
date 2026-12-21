@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.example.core.database.CollectionDao
 import com.example.core.database.CollectionEntity
 import com.example.core.database.CollectionItemCrossRef
@@ -9,6 +10,7 @@ import com.example.core.database.FavoriteDao
 import com.example.core.database.FavoriteEntity
 import com.example.core.database.HistoryDao
 import com.example.core.database.HistoryEntity
+import com.example.core.database.KromaDatabase
 import com.example.core.database.LocalMediaDao
 import com.example.core.database.LocalMediaEntity
 import com.example.core.database.WallpaperDao
@@ -38,6 +40,7 @@ class LocalLibraryRepository(
     private val favoriteDao: FavoriteDao,
     private val historyDao: HistoryDao,
     private val downloadDao: DownloadDao? = null,
+    private val database: KromaDatabase? = null,
 ) {
     val allWallpapers: Flow<List<Wallpaper>> = wallpaperDao.observeAll().map { list -> list.map { it.toDomain() } }
     val allLocalMedia: Flow<List<LocalMedia>> = localMediaDao.observeAll().map { list -> list.map { it.toDomain() } }
@@ -139,24 +142,28 @@ class LocalLibraryRepository(
         wallpaperDao.upsert(wp.toEntity())
     }
 
+    private suspend fun <T> runInTransaction(block: suspend () -> T): T =
+        if (database != null) database.withTransaction { block() } else block()
+
     suspend fun deleteLocalMedia(id: String, deleteManagedFile: Boolean = true) {
-        val existing = localMediaDao.getById(id)
-        if (deleteManagedFile) {
-            if (existing?.isManagedCopy == true) {
-                WallpaperApplyManager.deleteManagedFileAndOriginal(existing.managedFilePath)
+        val managedPathToDelete = runInTransaction {
+            val existing = localMediaDao.getById(id)
+            localMediaDao.deleteById(id)
+            favoriteDao.delete(id)
+            collectionDao.removeMediaFromAllCollections(id)
+            historyDao.deleteByMediaId(id)
+            downloadDao?.deleteByMediaId(id)
+            val cachedWp = wallpaperDao.getById(id)
+            if (cachedWp != null && cachedWp.providerId in setOf("local", "editor")) {
+                wallpaperDao.deleteById(id)
+            } else if (cachedWp != null && deleteManagedFile) {
+                wallpaperDao.updateLocalPath(id, null)
             }
-            runCatching { MediaInspectorAndImporter.posterFileFor(context, id).delete() }
+            if (deleteManagedFile && existing?.isManagedCopy == true) existing.managedFilePath else null
         }
-        localMediaDao.deleteById(id)
-        favoriteDao.delete(id)
-        collectionDao.removeMediaFromAllCollections(id)
-        historyDao.deleteByMediaId(id)
-        downloadDao?.deleteByMediaId(id)
-        val cachedWp = wallpaperDao.getById(id)
-        if (cachedWp != null && cachedWp.providerId in setOf("local", "editor")) {
-            wallpaperDao.deleteById(id)
-        } else if (cachedWp != null && deleteManagedFile) {
-            wallpaperDao.updateLocalPath(id, null)
+        if (deleteManagedFile) {
+            WallpaperApplyManager.deleteManagedFileAndOriginal(managedPathToDelete)
+            runCatching { MediaInspectorAndImporter.posterFileFor(context, id).delete() }
         }
     }
 
@@ -317,99 +324,109 @@ class LocalLibraryRepository(
             }
         }
 
-        val existingIds = mutableSetOf<String>()
-        referencedIds.chunked(500).forEach { chunk ->
-            existingIds.addAll(wallpaperDao.getExistingIds(chunk))
-            existingIds.addAll(localMediaDao.getExistingIds(chunk))
-        }
-        val missingIds = linkedSetOf<String>()
-
-        val now = System.currentTimeMillis()
-        var favoritesRestored = 0
-        var missingFavoritesCount = 0
-        if (favArray != null) {
-            for (i in 0 until favArray.length()) {
-                val mediaId = favArray.optString(i).trim()
-                if (mediaId.isBlank()) continue
-                if (mediaId !in existingIds) {
-                    missingIds.add(mediaId)
-                    missingFavoritesCount++
-                    continue
-                }
-                if (!favoriteDao.isFavorite(mediaId)) {
-                    val sourceType = mediaId.substringBefore(":", "restored")
-                    favoriteDao.insert(FavoriteEntity(mediaId, sourceType, now))
-                    localMediaDao.setFavorite(mediaId, true)
-                    favoritesRestored++
-                }
+        runInTransaction {
+            val existingIds = mutableSetOf<String>()
+            referencedIds.chunked(500).forEach { chunk ->
+                existingIds.addAll(wallpaperDao.getExistingIds(chunk))
+                existingIds.addAll(localMediaDao.getExistingIds(chunk))
             }
-        }
+            val missingIds = linkedSetOf<String>()
 
-        var collectionsRestored = 0
-        var itemsLinked = 0
-        if (colsArray != null) {
-            val existingByName = collectionDao.getAllCollections().associateBy { it.name.lowercase() }.toMutableMap()
-            for (i in 0 until colsArray.length()) {
-                val obj = colsArray.optJSONObject(i) ?: continue
-                val rawName = obj.optString("name").trim()
-                if (rawName.isBlank()) continue
-                val rawId = obj.optString("id").trim().ifBlank { UUID.randomUUID().toString() }
-                val desc = obj.optString("description", "").trim()
-                val createdAt = obj.optLong("createdAt", now).takeIf { it > 0L } ?: now
-                val updatedAt = obj.optLong("updatedAt", now).takeIf { it > 0L } ?: now
-                val sortOrder = obj.optInt("sortOrder", i)
-                val isSystem = obj.optBoolean("isSystemCollection", false)
-
-                val existingById = collectionDao.getCollectionById(rawId)
-                val matchedExisting = existingById ?: existingByName[rawName.lowercase()]
-                val targetId = matchedExisting?.id ?: rawId
-
-                if (matchedExisting == null) {
-                    val entity = CollectionEntity(
-                        id = targetId,
-                        name = rawName,
-                        description = desc,
-                        createdAt = createdAt,
-                        updatedAt = updatedAt,
-                        sortOrder = sortOrder,
-                        isSystemCollection = isSystem,
-                    )
-                    collectionDao.upsertCollection(entity)
-                    existingByName[rawName.lowercase()] = entity
-                    collectionsRestored++
-                }
-
-                val itemIds = obj.optJSONArray("itemIds")
-                if (itemIds != null) {
-                    var sortIdx = 0
-                    for (j in 0 until itemIds.length()) {
-                        val mediaId = itemIds.optString(j).trim()
-                        if (mediaId.isBlank()) continue
-                        if (mediaId !in existingIds) {
-                            missingIds.add(mediaId)
-                            continue
-                        }
-                        collectionDao.addItem(
-                            CollectionItemCrossRef(
-                                collectionId = targetId,
-                                mediaId = mediaId,
-                                addedAt = now,
-                                sortOrder = sortIdx++,
-                            ),
-                        )
-                        itemsLinked++
+            val now = System.currentTimeMillis()
+            var favoritesRestored = 0
+            var missingFavoritesCount = 0
+            if (favArray != null) {
+                for (i in 0 until favArray.length()) {
+                    val mediaId = favArray.optString(i).trim()
+                    if (mediaId.isBlank()) continue
+                    if (mediaId !in existingIds) {
+                        missingIds.add(mediaId)
+                        missingFavoritesCount++
+                        continue
+                    }
+                    if (!favoriteDao.isFavorite(mediaId)) {
+                        val sourceType = mediaId.substringBefore(":", "restored")
+                        favoriteDao.insert(FavoriteEntity(mediaId, sourceType, now))
+                        localMediaDao.setFavorite(mediaId, true)
+                        favoritesRestored++
                     }
                 }
             }
+
+            val existingLinks = collectionDao.getAllCrossRefs()
+                .map { it.collectionId to it.mediaId }
+                .toMutableSet()
+
+            var collectionsRestored = 0
+            var itemsLinked = 0
+            if (colsArray != null) {
+                val existingByName = collectionDao.getAllCollections().associateBy { it.name.lowercase() }.toMutableMap()
+                for (i in 0 until colsArray.length()) {
+                    val obj = colsArray.optJSONObject(i) ?: continue
+                    val rawName = obj.optString("name").trim()
+                    if (rawName.isBlank()) continue
+                    val rawId = obj.optString("id").trim().ifBlank { UUID.randomUUID().toString() }
+                    val desc = obj.optString("description", "").trim()
+                    val createdAt = obj.optLong("createdAt", now).takeIf { it > 0L } ?: now
+                    val updatedAt = obj.optLong("updatedAt", now).takeIf { it > 0L } ?: now
+                    val sortOrder = obj.optInt("sortOrder", i)
+                    val isSystem = obj.optBoolean("isSystemCollection", false)
+
+                    val existingById = collectionDao.getCollectionById(rawId)
+                    val matchedExisting = existingById ?: existingByName[rawName.lowercase()]
+                    val targetId = matchedExisting?.id ?: rawId
+
+                    if (matchedExisting == null) {
+                        val entity = CollectionEntity(
+                            id = targetId,
+                            name = rawName,
+                            description = desc,
+                            createdAt = createdAt,
+                            updatedAt = updatedAt,
+                            sortOrder = sortOrder,
+                            isSystemCollection = isSystem,
+                        )
+                        collectionDao.upsertCollection(entity)
+                        existingByName[rawName.lowercase()] = entity
+                        collectionsRestored++
+                    }
+
+                    val itemIds = obj.optJSONArray("itemIds")
+                    if (itemIds != null) {
+                        var sortIdx = 0
+                        for (j in 0 until itemIds.length()) {
+                            val mediaId = itemIds.optString(j).trim()
+                            if (mediaId.isBlank()) continue
+                            if (mediaId !in existingIds) {
+                                missingIds.add(mediaId)
+                                continue
+                            }
+                            val linkKey = targetId to mediaId
+                            if (existingLinks.add(linkKey)) {
+                                collectionDao.addItem(
+                                    CollectionItemCrossRef(
+                                        collectionId = targetId,
+                                        mediaId = mediaId,
+                                        addedAt = now,
+                                        sortOrder = sortIdx,
+                                    ),
+                                )
+                                itemsLinked++
+                            }
+                            sortIdx++
+                        }
+                    }
+                }
+            }
+            RestoreSummary(
+                collectionsRestored = collectionsRestored,
+                itemsLinked = itemsLinked,
+                favoritesRestored = favoritesRestored,
+                format = format,
+                missingMediaIds = missingIds.toList(),
+                missingFavoritesCount = missingFavoritesCount,
+            )
         }
-        RestoreSummary(
-            collectionsRestored = collectionsRestored,
-            itemsLinked = itemsLinked,
-            favoritesRestored = favoritesRestored,
-            format = format,
-            missingMediaIds = missingIds.toList(),
-            missingFavoritesCount = missingFavoritesCount,
-        )
     }
 
     fun computeCacheSizeBytes(): Long = directorySize(context.cacheDir)

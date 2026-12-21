@@ -42,6 +42,8 @@ import com.example.platform.scheduling.WallpaperRotationWorker
 import com.example.platform.wallpaper.ApplyWallpaperResult
 import com.example.platform.widget.KromaWallpaperWidgetProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -59,11 +61,13 @@ data class DiscoveryUiState(
     val latest: List<Wallpaper> = emptyList(),
     val spaceFeed: List<Wallpaper> = emptyList(),
     val isHomeLoading: Boolean = false,
+    val isShowingCachedHome: Boolean = false,
     val homeIssues: List<ProviderIssue> = emptyList(),
     val exploreQuery: WallpaperQuery = WallpaperQuery(text = "landscape"),
     val exploreResults: List<Wallpaper> = emptyList(),
     val exploreHasMore: Boolean = false,
     val isExploreLoading: Boolean = false,
+    val hasLoadedExplore: Boolean = false,
     val exploreIssues: List<ProviderIssue> = emptyList(),
     val selectedWallpaper: Wallpaper? = null,
     val downloadProgress: Int? = null,
@@ -138,38 +142,104 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
     private val _ui = MutableStateFlow(DiscoveryUiState())
     val ui: StateFlow<DiscoveryUiState> = _ui.asStateFlow()
 
+    private var homeLoadJob: Job? = null
+    private var exploreLoadJob: Job? = null
+
     init {
         refreshStorageStats()
-        loadHomeFeeds()
-        runExploreSearch(reset = true)
+        loadHomeFeeds(forceRetry = false)
     }
 
     fun completeOnboarding() {
         viewModelScope.launch { container.settingsRepository.setOnboardingCompleted(true) }
     }
 
-    fun loadHomeFeeds() {
-        viewModelScope.launch {
-            _ui.update { it.copy(isHomeLoading = true, homeIssues = emptyList()) }
-            val featuredPage = container.discoveryRepository.search(
-                WallpaperQuery(text = "mountain landscape photography", page = 1, pageSize = 14),
-            )
-            val spacePage = container.discoveryRepository.search(
-                WallpaperQuery(text = "nebula galaxy earth", providerFilter = "nasa", page = 1, pageSize = 12),
-            )
-            val latestPage = container.discoveryRepository.search(
-                WallpaperQuery(text = "minimalist architecture nature", page = 1, pageSize = 14),
-            )
-            val combined = (featuredPage.items + latestPage.items + spacePage.items).distinctBy { it.id }
-            val daily = DiscoveryLogic.selectWallpaperOfTheDay(combined)
-            _ui.update {
-                it.copy(
+    fun retryHomeFeed(providerId: String? = null) {
+        container.discoveryRepository.resetCircuitBreaker(providerId)
+        loadHomeFeeds(forceRetry = true)
+    }
+
+    fun loadHomeFeeds(forceRetry: Boolean = false) {
+        if (!forceRetry && homeLoadJob?.isActive == true) return
+        homeLoadJob?.cancel()
+        homeLoadJob = viewModelScope.launch {
+            val current = _ui.value
+            val hadContent = current.featured.isNotEmpty() || current.latest.isNotEmpty() || current.spaceFeed.isNotEmpty()
+            _ui.update { it.copy(isHomeLoading = true, homeIssues = if (forceRetry) emptyList() else it.homeIssues) }
+
+            if (!hadContent) {
+                val cached = container.discoveryRepository.getCachedWallpapers(limit = 36)
+                if (cached.isNotEmpty()) {
+                    val cachedSpace = cached.filter { it.providerId == "nasa" }.take(12)
+                    val cachedNonSpace = cached.filter { it.providerId != "nasa" }
+                    val cachedFeatured = cachedNonSpace.take(14).ifEmpty { cached.take(14) }
+                    val cachedLatest = cachedNonSpace.drop(14).take(14).ifEmpty { cached.take(14) }
+                    _ui.update { state ->
+                        if (state.featured.isEmpty() && state.latest.isEmpty() && state.spaceFeed.isEmpty()) {
+                            state.copy(
+                                dailyWallpaper = DiscoveryLogic.selectWallpaperOfTheDay(cached),
+                                featured = cachedFeatured,
+                                spaceFeed = cachedSpace,
+                                latest = cachedLatest,
+                                isShowingCachedHome = true,
+                            )
+                        } else {
+                            state
+                        }
+                    }
+                }
+            }
+
+            val featuredDeferred = async {
+                container.discoveryRepository.search(
+                    WallpaperQuery(text = "mountain landscape photography", page = 1, pageSize = 14),
+                    forceRetry = forceRetry,
+                )
+            }
+            val spaceDeferred = async {
+                container.discoveryRepository.search(
+                    WallpaperQuery(text = "nebula galaxy earth", providerFilter = "nasa", page = 1, pageSize = 12),
+                    forceRetry = forceRetry,
+                )
+            }
+            val latestDeferred = async {
+                container.discoveryRepository.search(
+                    WallpaperQuery(text = "minimalist architecture nature", page = 1, pageSize = 14),
+                    forceRetry = forceRetry,
+                )
+            }
+
+            val featuredPage = featuredDeferred.await()
+            val spacePage = spaceDeferred.await()
+            val latestPage = latestDeferred.await()
+
+            val freshTotal = featuredPage.items.size + spacePage.items.size + latestPage.items.size
+            val allErrors = (featuredPage.errors + spacePage.errors + latestPage.errors)
+                .distinctBy { err -> err.providerId }
+                .let { errs ->
+                    if (freshTotal > 0) errs.map { it.copy(isOffline = false) } else errs
+                }
+
+            _ui.update { prev ->
+                val nextFeatured = featuredPage.items.ifEmpty { prev.featured }
+                val nextSpace = spacePage.items.ifEmpty { prev.spaceFeed }
+                val nextLatest = latestPage.items.ifEmpty { prev.latest }
+                val combined = (nextFeatured + nextLatest + nextSpace).distinctBy { it.id }
+                val daily = if (freshTotal > 0) {
+                    DiscoveryLogic.selectWallpaperOfTheDay(
+                        (featuredPage.items + latestPage.items + spacePage.items).distinctBy { it.id },
+                    )
+                } else {
+                    prev.dailyWallpaper ?: DiscoveryLogic.selectWallpaperOfTheDay(combined)
+                }
+                prev.copy(
                     dailyWallpaper = daily,
-                    featured = featuredPage.items,
-                    spaceFeed = spacePage.items,
-                    latest = latestPage.items,
+                    featured = nextFeatured,
+                    spaceFeed = nextSpace,
+                    latest = nextLatest,
                     isHomeLoading = false,
-                    homeIssues = (featuredPage.errors + spacePage.errors).distinctBy { err -> err.providerId },
+                    isShowingCachedHome = freshTotal == 0 && combined.isNotEmpty(),
+                    homeIssues = allErrors,
                 )
             }
         }
@@ -217,14 +287,35 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
         runExploreSearch(reset = true)
     }
 
-    fun runExploreSearch(reset: Boolean = true) {
+    fun ensureExploreLoaded() {
+        val state = _ui.value
+        if (!state.hasLoadedExplore && state.exploreResults.isEmpty() && !state.isExploreLoading) {
+            runExploreSearch(reset = true, forceRetry = false)
+        }
+    }
+
+    fun runExploreSearch(reset: Boolean = true, forceRetry: Boolean = false) {
         val q = _ui.value.exploreQuery.let { if (reset) it.copy(page = 1) else it.copy(page = it.page + 1) }
-        viewModelScope.launch {
-            _ui.update { it.copy(isExploreLoading = true, exploreQuery = q, exploreIssues = emptyList()) }
-            val page = container.discoveryRepository.search(q)
+        exploreLoadJob?.cancel()
+        exploreLoadJob = viewModelScope.launch {
+            _ui.update {
+                it.copy(
+                    isExploreLoading = true,
+                    hasLoadedExplore = true,
+                    exploreQuery = q,
+                    exploreIssues = if (reset) emptyList() else it.exploreIssues,
+                )
+            }
+            val page = container.discoveryRepository.search(q, forceRetry = forceRetry)
             _ui.update { state ->
+                val nextResults = when {
+                    reset && page.items.isNotEmpty() -> page.items
+                    reset && page.errors.isNotEmpty() -> state.exploreResults
+                    reset -> emptyList()
+                    else -> (state.exploreResults + page.items).distinctBy { it.id }
+                }
                 state.copy(
-                    exploreResults = if (reset) page.items else (state.exploreResults + page.items).distinctBy { it.id },
+                    exploreResults = nextResults,
                     exploreHasMore = page.hasMore,
                     isExploreLoading = false,
                     exploreIssues = page.errors,
@@ -427,11 +518,19 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update { it.copy(statusMessage = "Download failed; cannot save to gallery.") }
                 return@launch
             }
-            val res = container.wallpaperApplyManager.exportToGallery(file, "${wp.title}.${file.extension}", wp.mimeType)
+            val res = container.wallpaperApplyManager.exportToGalleryDetailed(file, "${wp.title}.${file.extension}", wp.mimeType)
             _ui.update {
                 it.copy(
-                    statusMessage = if (res.isSuccess) "Saved to gallery (GPS metadata stripped on JPEG exports)."
-                    else "Gallery export failed: ${res.exceptionOrNull()?.message}",
+                    statusMessage = if (res.isSuccess) {
+                        val info = res.getOrThrow()
+                        when {
+                            info.isJpeg && info.gpsStrippedVerified -> "Saved to gallery (GPS EXIF removal verified)."
+                            info.isJpeg -> "Saved to gallery (GPS EXIF could not be verified as removed)."
+                            else -> "Saved to gallery."
+                        }
+                    } else {
+                        "Gallery export failed: ${res.exceptionOrNull()?.message}"
+                    },
                 )
             }
         }
@@ -726,8 +825,8 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun advanceRotationNow() {
         viewModelScope.launch {
-            val executor = WallpaperRotationWorker.createExecutor(getApplication())
-            when (val outcome = executor.execute(ignoreScheduleWindow = true)) {
+            val executor = WallpaperRotationWorker.createExecutor(getApplication(), useDefaultScheduleIfMissing = true)
+            when (val outcome = executor.execute(ignoreScheduleWindow = true, ignoreEnabledState = true, persistSchedule = false)) {
                 is RotationExecutionOutcome.Applied -> {
                     refreshStorageStats()
                     toast("Rotated to \"${outcome.title}\".")

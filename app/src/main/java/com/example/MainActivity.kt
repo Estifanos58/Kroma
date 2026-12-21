@@ -60,6 +60,7 @@ import com.example.feature.explore.ExploreScreen
 import com.example.feature.home.HomeScreen
 import com.example.feature.library.LibraryScreen
 import com.example.feature.onboarding.OnboardingScreen
+import com.example.feature.rotation.AutoRotationScreen
 import com.example.feature.settings.SettingsScreen
 import com.example.feature.studio.StudioScreen
 import com.example.feature.studio.WallpaperEditorScreen
@@ -120,7 +121,12 @@ private fun KromaRootApp(
     var currentTab by remember { mutableIntStateOf(0) }
     var libraryInitialTab by remember { mutableIntStateOf(0) }
     var showCommunity by remember { mutableStateOf(false) }
+    var showAutoRotation by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(currentTab) {
+        if (currentTab == 1) viewModel.ensureExploreLoaded()
+    }
 
     LaunchedEffect(shortcutTarget) {
         when (shortcutTarget) {
@@ -232,6 +238,29 @@ private fun KromaRootApp(
         return
     }
 
+    if (showAutoRotation) {
+        val localRotationPool = remember(downloadedWallpapers, localMedia) {
+            (downloadedWallpapers + localMedia.filter {
+                it.managedFilePath != null && it.mediaType == com.example.domain.model.MediaType.IMAGE
+            }.map { it.toWallpaper() }).distinctBy { it.id }
+        }
+        AutoRotationScreen(
+            localItems = localRotationPool,
+            playlists = playlists,
+            schedule = schedule,
+            amoledOnly = settings.rotationAmoledOnly,
+            autoFetchAmoled = settings.rotationAutoFetchAmoled,
+            onSetAmoledOnly = viewModel::setRotationAmoledOnly,
+            onSetAutoFetchAmoled = viewModel::setRotationAutoFetchAmoled,
+            onSave = viewModel::savePlaylistAndSchedule,
+            onDeletePlaylist = viewModel::deletePlaylist,
+            onAdvanceNow = viewModel::advanceRotationNow,
+            onTogglePause = viewModel::toggleRotationPause,
+            onBack = { showAutoRotation = false },
+        )
+        return
+    }
+
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
@@ -288,10 +317,13 @@ private fun KromaRootApp(
                                 spaceFeed = ui.spaceFeed,
                                 isLoading = ui.isHomeLoading,
                                 issues = ui.homeIssues,
+                                isShowingCached = ui.isShowingCachedHome,
                                 favoriteIds = favoriteIds,
-                                onRefresh = viewModel::loadHomeFeeds,
+                                onRefresh = { viewModel.retryHomeFeed(null) },
+                                onRetryProvider = { providerId -> viewModel.retryHomeFeed(providerId) },
                                 onRandomClick = viewModel::openRandomWallpaper,
                                 onCommunityClick = { showCommunity = true },
+                                onOpenAutoRotation = { showAutoRotation = true },
                                 onCategoryClick = { cat ->
                                     viewModel.selectCategoryForExplore(cat)
                                     currentTab = 1
@@ -313,8 +345,8 @@ private fun KromaRootApp(
                             gridDensity = settings.gridDensity,
                             favoriteIds = favoriteIds,
                             onQueryChange = viewModel::updateExploreQuery,
-                            onSearch = { viewModel.runExploreSearch(reset = true) },
-                            onLoadMore = { viewModel.runExploreSearch(reset = false) },
+                            onSearch = { viewModel.runExploreSearch(reset = true, forceRetry = true) },
+                            onLoadMore = { viewModel.runExploreSearch(reset = false, forceRetry = false) },
                             onWallpaperClick = viewModel::openWallpaper,
                             onToggleFavorite = viewModel::toggleFavorite,
                         )
@@ -373,10 +405,7 @@ private fun KromaRootApp(
                             onQuickSetAmoledRotation = viewModel::quickSetAmoledRotation,
                             onSetRotationAmoledOnly = viewModel::setRotationAmoledOnly,
                             onSetRotationAutoFetchAmoled = viewModel::setRotationAutoFetchAmoled,
-                            onOpenAutoChanger = {
-                                libraryInitialTab = 5
-                                currentTab = 3
-                            },
+                            onOpenAutoChanger = { showAutoRotation = true },
                             onSetNotificationDownloads = viewModel::setNotificationDownloads,
                             onSetNotificationDaily = viewModel::setNotificationDaily,
                             onSetNotificationRotation = viewModel::setNotificationRotation,

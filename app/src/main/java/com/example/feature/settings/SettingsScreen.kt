@@ -183,7 +183,12 @@ fun SettingsScreen(
                     }
                     Text("Frequency", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(RotationInterval.ONE_HOUR, RotationInterval.DAILY).forEach { interval ->
+                        listOf(
+                            RotationInterval.FIFTEEN_MINUTES,
+                            RotationInterval.ONE_HOUR,
+                            RotationInterval.SIX_HOURS,
+                            RotationInterval.DAILY,
+                        ).forEach { interval ->
                             SettingsPillChip(
                                 selected = activeInterval == interval,
                                 label = interval.label,
@@ -217,7 +222,7 @@ fun SettingsScreen(
                         border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
                         modifier = Modifier.fillMaxWidth().height(48.dp).testTag("open_auto_changer_button"),
                     ) {
-                        Text("Manage Playlist & Schedule")
+                        Text("Open Auto-Rotation Controls")
                     }
                     val tileContext = LocalContext.current
                     val tileLabel = stringResource(R.string.qs_tile_rotate_label)

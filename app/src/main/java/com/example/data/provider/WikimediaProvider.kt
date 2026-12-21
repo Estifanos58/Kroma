@@ -115,8 +115,8 @@ class WikimediaProvider(
         val isSupportedImage = mime in setOf("image/jpeg", "image/png", "image/webp")
         if (!isVideo && !isSupportedImage) return null
 
-        val rawUrl = info.url?.takeIf { LicensePolicy.isSafeHttpUrl(it) } ?: return null
-        val thumb = info.thumburl?.takeIf { LicensePolicy.isSafeHttpUrl(it) }
+        val rawUrl = LicensePolicy.normalizeMediaUrl(info.url) ?: return null
+        val thumb = LicensePolicy.normalizeMediaUrl(info.thumburl)
             ?: if (isVideo) "" else rawUrl
         val meta = info.extmetadata.orEmpty()
         val licenseShort = LicensePolicy.stripHtml(meta["LicenseShortName"]?.value)

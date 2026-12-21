@@ -73,8 +73,10 @@ enum class HistoryType {
 }
 
 enum class RotationInterval(val label: String, val minutes: Long) {
-    THIRTY_MINUTES("30 minutes", 30L),
+    FIFTEEN_MINUTES("15 min", 15L),
+    THIRTY_MINUTES("30 min", 30L),
     ONE_HOUR("1 hour", 60L),
+    THREE_HOURS("3 hours", 180L),
     SIX_HOURS("6 hours", 360L),
     TWELVE_HOURS("12 hours", 720L),
     DAILY("Daily", 1440L),

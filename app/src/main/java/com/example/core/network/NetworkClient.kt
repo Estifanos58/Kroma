@@ -16,18 +16,23 @@ object NetworkClientFactory {
             .build()
     }
 
-    fun createOkHttpClient(enableDebugLogs: Boolean = false): OkHttpClient {
+    /**
+     * OkHttp client for JSON REST APIs (Openverse, Wikimedia, NASA, Smithsonian, Europeana, Community Worker).
+     */
+    fun createApiOkHttpClient(enableDebugLogs: Boolean = false): OkHttpClient {
         val builder = OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .addInterceptor { chain ->
-                val req = chain.request().newBuilder()
+                val original = chain.request()
+                val reqBuilder = original.newBuilder()
                     .header("User-Agent", KROMA_USER_AGENT)
-                    .header("Accept", "application/json")
-                    .build()
-                chain.proceed(req)
+                if (original.header("Accept") == null) {
+                    reqBuilder.header("Accept", "application/json")
+                }
+                chain.proceed(reqBuilder.build())
             }
 
         if (enableDebugLogs) {
@@ -41,6 +46,42 @@ object NetworkClientFactory {
         }
         return builder.build()
     }
+
+    /**
+     * Dedicated OkHttp client for Coil image loading and full-resolution media downloads.
+     * Deliberately omits `Accept: application/json` because Wikimedia, Flickr, and other CDNs
+     * reject or return HTTP 406 when asked for JSON on binary image/video endpoints.
+     */
+    fun createMediaOkHttpClient(enableDebugLogs: Boolean = false): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .addInterceptor { chain ->
+                val original = chain.request()
+                val reqBuilder = original.newBuilder()
+                    .header("User-Agent", KROMA_USER_AGENT)
+                if (original.header("Accept") == null) {
+                    reqBuilder.header("Accept", "image/*,video/*,*/*;q=0.8")
+                }
+                chain.proceed(reqBuilder.build())
+            }
+
+        if (enableDebugLogs) {
+            val logger = HttpLoggingInterceptor().apply {
+                level = HttpLoggingInterceptor.Level.BASIC
+                redactHeader("Authorization")
+            }
+            builder.addInterceptor(logger)
+        }
+        return builder.build()
+    }
+
+    fun createOkHttpClient(enableDebugLogs: Boolean = false): OkHttpClient =
+        createApiOkHttpClient(enableDebugLogs)
 }
 
 /**
@@ -64,6 +105,11 @@ class ProviderCircuitBreaker(
         return nowMs >= state.openUntilMs
     }
 
+    fun remainingCooldownMs(providerId: String, nowMs: Long = System.currentTimeMillis()): Long {
+        val state = states[providerId] ?: return 0L
+        return (state.openUntilMs - nowMs).coerceAtLeast(0L)
+    }
+
     fun recordSuccess(providerId: String) {
         states.remove(providerId)
     }
@@ -82,5 +128,9 @@ class ProviderCircuitBreaker(
 
     fun reset(providerId: String) {
         states.remove(providerId)
+    }
+
+    fun resetAll() {
+        states.clear()
     }
 }

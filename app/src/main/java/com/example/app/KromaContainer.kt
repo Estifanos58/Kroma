@@ -34,12 +34,14 @@ class KromaContainer(context: Context) {
 
     val database = KromaDatabase.getInstance(appContext)
     val settingsRepository = SettingsRepository(appContext)
-    val httpClient = NetworkClientFactory.createOkHttpClient(enableDebugLogs = false)
+    val apiHttpClient = NetworkClientFactory.createApiOkHttpClient(enableDebugLogs = false)
+    val mediaHttpClient = NetworkClientFactory.createMediaOkHttpClient(enableDebugLogs = false)
+    val httpClient = apiHttpClient
     val moshi = NetworkClientFactory.moshi
 
     private fun retrofit(baseUrl: String): Retrofit = Retrofit.Builder()
         .baseUrl(baseUrl)
-        .client(httpClient)
+        .client(apiHttpClient)
         .addConverterFactory(MoshiConverterFactory.create(moshi))
         .build()
 
@@ -62,6 +64,7 @@ class KromaContainer(context: Context) {
 
     val libraryRepository = LocalLibraryRepository(
         context = appContext,
+        database = database,
         wallpaperDao = database.wallpaperDao(),
         localMediaDao = database.localMediaDao(),
         collectionDao = database.collectionDao(),
@@ -72,13 +75,13 @@ class KromaContainer(context: Context) {
 
     val downloadManager = DownloadManagerRepository(
         context = appContext,
-        httpClient = httpClient,
+        httpClient = mediaHttpClient,
         downloadDao = database.downloadDao(),
         wallpaperDao = database.wallpaperDao(),
     )
 
     val communityRepository = CommunityRepository(
-        httpClient = httpClient,
+        httpClient = apiHttpClient,
         moderationDao = database.moderationDao(),
         tokenStore = EncryptedSessionTokenStore(appContext),
     )

@@ -213,7 +213,7 @@ fun ExploreScreen(
                     if (query.providerFilter != null) {
                         item {
                             KromaFilterPill(
-                                label = query.providerFilter!!.replaceFirstChar { it.uppercase() } + " ×",
+                                label = query.providerFilter.replaceFirstChar { it.uppercase() } + " ×",
                                 selected = true,
                             ) {
                                 onQueryChange(query.copy(providerFilter = null, page = 1))
@@ -257,11 +257,20 @@ fun ExploreScreen(
             }
 
             if (issues.isNotEmpty()) {
-                IssueBanner(
-                    message = issues.first().message,
-                    onRetry = onSearch,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    issues.forEach { issue ->
+                        IssueBanner(
+                            message = issue.message,
+                            onRetry = onSearch,
+                            modifier = Modifier.testTag("explore_issue_${issue.providerId}"),
+                        )
+                    }
+                }
             }
 
             LazyVerticalGrid(
@@ -274,13 +283,22 @@ fun ExploreScreen(
                 if (isLoading && results.isEmpty()) {
                     items(8) { LoadingSkeletonCard() }
                 } else if (results.isEmpty()) {
+                    val hasIssues = issues.isNotEmpty()
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         EmptyGalleryState(
-                            title = "No matching wallpapers",
-                            subtitle = "Try broadening your search terms, clearing filters, or switching providers.",
-                            actionLabel = "Reset filters",
+                            title = when {
+                                hasIssues && issues.all { it.isOffline } -> "No internet connection"
+                                hasIssues && issues.any { it.isRateLimited } -> "Sources are resting"
+                                hasIssues -> "Search temporarily unavailable"
+                                else -> "No matching wallpapers"
+                            },
+                            subtitle = when {
+                                hasIssues -> "Live search could not complete. Retry now or browse your saved Library offline."
+                                else -> "Try broadening your search terms, clearing filters, or switching providers."
+                            },
+                            actionLabel = if (hasIssues) "Retry search" else "Reset filters",
                             onAction = {
-                                onQueryChange(WallpaperQuery())
+                                if (!hasIssues) onQueryChange(WallpaperQuery())
                                 onSearch()
                             },
                         )

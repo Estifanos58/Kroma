@@ -49,8 +49,23 @@
 - `CommunityRepository.kt` removes raw `accessToken`/`refreshToken` fields from `CommunityAuthState`, keeps tokens private with `Mutex`-guarded single-flight `refreshAccessToken()`, supports `restoreSession()`, retries once on HTTP `401`, and replaces raw `Thread` sign-out with `suspend fun signOut()`.
 - `PublishRequest`, `CommunityRepository`, and `CommunityController` stream video poster images via `PUT /api/uploads/:id/poster`, send `terms_accepted`/`terms_version`, and clean up temporary local/original/poster files in `try/finally`.
 
-### 8. Existing Features Retained
-- Single-source-of-truth crop math (`WallpaperCropMath`), crop presets (`Exact`, `9:20`, `9:16`, `1:1`), upscale warning, dominant-color discovery, multiple playlists with manual reordering and sequential/shuffle modes, live wallpaper muted video engine with poster extraction/fallback, automatic rotation worker, and `≥48.dp` touch targets.
+### 8. Home Feed, Image Loading & Discovery Resilience
+- Split `NetworkClientFactory` into `createApiOkHttpClient` (`Accept: application/json`) and `createMediaOkHttpClient` (`Accept: image/*,video/*,*/*;q=0.8`, redirects enabled, no JSON `Accept` header) so Coil (`KromaApplication`) and `DownloadManagerRepository` no longer trigger HTTP 406 rejections on image CDNs.
+- Added `LicensePolicy.normalizeMediaUrl(url)` to upgrade known open-media hosts from `http://` to `https://`, allow loopback for local tests, and drop unknown cleartext HTTP URLs blocked by `usesCleartextTraffic="false"`.
+- Refactored `KromaMainViewModel.loadHomeFeeds()` with `Job` deduplication, parallel `async`/`awaitAll` fetching, Room cached fallback on cold start or outage (`isShowingCachedHome`), preservation of non-empty shelves across partial/total failures, per-source `retryHomeFeed(providerId)`, and deferred Explore loading (`ensureExploreLoaded()`) to prevent launch burst 429s.
+- Added shared `KromaArtworkImage` (`SubcomposeAsyncImage` with dark studio placeholder and graceful error fallback) and used it across `WallpaperGridCard`, `EditorialHeroCarousel`, `AutoRotationScreen`, and `PlaylistManagerSection`.
+- Updated `HomeScreen` and `ExploreScreen` to display per-source `ProviderIssue` banners with individual **Retry** actions, cached-offline banner, and accurate offline vs. cooldown vs. empty copy.
+
+### 9. Dedicated Auto-Rotation Screen & Non-Mutating Manual Triggers
+- Added `AutoRotationScreen.kt` (linked from Home top bar and Settings) supporting enable/pause/disable, all intervals (`15 min`, `30 min`, `1 hour`, `3 hours`, `6 hours`, `12 hours`, `Daily`, `Weekly`), playlist CRUD/reordering/exclusions with missing-playlist warning, Sequential vs. Shuffle, AMOLED-only & auto-fetch toggles, avoid-recent stepper (`1..20`), target screen (`Home`/`Lock`/`Both`), active time windows including overnight schedules (`20–7`, `22–7`, custom start/end hours), battery/charging/Wi-Fi constraints, status summary with next approx. run time, and manual **Rotate Now**.
+- Added `persistSchedule: Boolean = true` to `RotationExecutor.execute()` so Quick Settings tile, home-screen widget, and manual **Rotate Now** taps never create, enable, unpause, or overwrite saved `RotationSchedule`s.
+
+### 10. Media, DB, Gallery Export & Worker Hardening (Round 2)
+- Added `MediaSignatureValidator.kt` enforcing JPEG/PNG/WebP/MP4/WebM magic-byte checks in both `DownloadManagerRepository` and `MediaInspectorAndImporter`; fixed empty (`null`/`0`-byte) download handling so DB rows mark `FAILED` and delete `.part` temp files.
+- Wrapped `LocalLibraryRepository.deleteLocalMedia` and `importCollectionsMetadataJson` in Room `withTransaction`; tracked existing collection links so repeated restores only count newly linked items.
+- Added `WallpaperApplyManager.exportToGalleryDetailed` with read-back GPS EXIF removal verification and orphaned MediaStore URI cleanup on write failure; UI reports GPS removal only when verified.
+- Tightened `NasaRightsEvaluator` to stop granting `pdm` solely from `meta.center`/keyword heuristics and reject non-NASA `secondaryCreator` values.
+- Added `backend/supabase/migrations/004_worker_security_atomic.sql` and `backend/worker/quota.js`: strictly require `SUPABASE_SERVICE_ROLE_KEY` (zero anon fallback), enforce `isAccountActive(profile)` across all authenticated endpoints, use advisory-locked `kroma_reserve_upload_session` RPC for concurrency-safe quota/storage admission, and paginate PostgREST storage sums via `Range` headers (`STORAGE_PAGE_SIZE = 500`) when falling back pre-004.
 
 ## Optional Configuration (.env / AI Studio Secrets)
 Keyless providers work immediately with no configuration. Configure optional secrets via `.env` / AI Studio Secrets panel (see `.env.example`):
@@ -59,42 +74,45 @@ Keyless providers work immediately with no configuration. Configure optional sec
 - `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `COMMUNITY_WORKER_URL`, `COMMUNITY_UPLOADS_ENABLED=true`
 
 ### Community Backend Deployment Steps
-1. Apply Supabase migrations in order: `001_initial_schema.sql`, `002_community_complete.sql`, and `003_community_hardening.sql`.
-2. Create a Cloudflare R2 bucket and deploy `backend/worker/index.js` with `R2_BUCKET`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY`, and `ALLOWED_ORIGINS` bindings/secrets (never place `SUPABASE_SERVICE_ROLE_KEY` in the Android app).
+1. Apply Supabase migrations in order: `001_initial_schema.sql`, `002_community_complete.sql`, `003_community_hardening.sql`, and `004_worker_security_atomic.sql`.
+2. Create a Cloudflare R2 bucket and deploy `backend/worker/index.js` (with `backend/worker/quota.js`) plus `R2_BUCKET`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY`, and `ALLOWED_ORIGINS` bindings/secrets (never place `SUPABASE_SERVICE_ROLE_KEY` in the Android app).
 3. Configure `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `COMMUNITY_WORKER_URL`, and `COMMUNITY_UPLOADS_ENABLED=true` in the client build secrets.
 
 ## Verified Build, Test, Lint & Syntax Results
 All checks executed in this session after the final code edits:
-- **`node --check backend/worker/index.js`**: Passed (exit code 0).
-- **`node --test backend/worker/index.test.mjs`**: **10 tests, 10 passed, 0 failed** (covers fail-closed `/api/status` & quota checks, terms validation, pending-session quota counting, PUT/finalize expiry, streaming byte-limit overflow cleanup, public media access block for `HIDDEN`/`REJECTED`, `APPROVE` rollback on DB failure, idempotent finalize recovery, and DB-first `DELETE`).
-- **Ephemeral CI `keytool` command**: Verified in `/tmp/ci_test_debug.keystore` (generated and deleted; workspace `debug.keystore` untouched).
+- **`node --check backend/worker/index.js && node --check backend/worker/quota.js`**: Passed (exit code 0).
+- **`node --test backend/worker/index.test.mjs`**: **14 tests, 14 passed, 0 failed** (covers fail-closed `/api/status` & quota checks, terms validation, pending-session quota counting, PUT/finalize expiry, streaming byte-limit overflow cleanup, public media access block for `HIDDEN`/`REJECTED`, `APPROVE` rollback on DB failure, idempotent finalize recovery, DB-first `DELETE`, missing `SUPABASE_SERVICE_ROLE_KEY` -> `503`, suspended/banned/missing account -> `403`, atomic `kroma_reserve_upload_session` RPC mapping, and multi-page `Range` storage pagination).
 - **`./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --no-daemon`**: `BUILD SUCCESSFUL` (exit code 0).
-- **Android Unit, Integration, Robolectric & Compose UI Tests**: **66 tests, 0 failures, 0 errors, 0 skipped**:
+- **Android Unit, Integration, Robolectric & Compose UI Tests**: **81 tests, 0 failures, 0 errors, 0 skipped**:
+  - `AutoRotationScreenUiTest` (Compose UI / Robolectric SDK 36): 1 passed
   - `CommunityRepositoryTest` (MockWebServer / Robolectric SDK 36): 4 passed
   - `DominantColorAndFilterTest` (Robolectric SDK 36): 4 passed
   - `ExampleRobolectricTest` (Robolectric SDK 36): 1 passed
   - `ExampleUnitTest`: 1 passed
+  - `HomeFeedAndNetworkTest` (MockWebServer / Robolectric SDK 36): 4 passed
+  - `HomeShelvesAndReadabilityUiTest` (Compose UI / Robolectric SDK 36): 2 passed
   - `KromaDomainPolicyTest`: 12 passed
   - `LibraryAndPlaylistUiTest` (Compose UI / Robolectric SDK 36): 2 passed
-  - `LocalLibraryBackupIntegrationTest` (In-memory Room / Robolectric SDK 36): 3 passed
+  - `LocalLibraryBackupIntegrationTest` (In-memory Room `withTransaction` / Robolectric SDK 36): 3 passed
   - `MediaImportLimitsTest` (Robolectric SDK 36): 3 passed
-  - `NasaRightsValidationTest`: 3 passed
+  - `MediaSignatureAndDownloadTest` (MockWebServer / Robolectric SDK 36): 3 passed
+  - `NasaRightsValidationTest`: 4 passed
   - `PlaylistManagementTest`: 5 passed
-  - `PreviewVsRenderedImageTest` (Robolectric SDK 36): 5 passed
+  - `PreviewVsRenderedImageTest` (Robolectric SDK 36): 6 passed
   - `ProviderAdaptersTest` (MockWebServer): 3 passed
-  - `RotationWorkerTest` (Robolectric SDK 36): 6 passed
+  - `RotationWorkerTest` (Robolectric SDK 36): 9 passed
   - `WallpaperCropMathTest`: 10 passed
   - `WallpaperFitPreviewUiTest` (Compose UI / Robolectric SDK 36): 4 passed
-- **Android Lint (`:app:lintDebug`)**: **0 errors, 82 warnings, 1 hint**.
+- **Android Lint (`:app:lintDebug`)**: **0 errors, 86 warnings, 1 hint**.
 
 ## Known Blockers & Physical-Device / Live-Backend Verification
-- **Git commit/push & remote CI blocker**: This workspace does not contain a `.git` repository (`GIT_EXISTS: False`), so changes could not be committed or pushed to `main` and a live remote GitHub Actions run could not be observed from this environment.
+- **Git commit/push & remote CI blocker**: This workspace does not contain a `.git` repository, so changes could not be committed or pushed to `main` and a live remote GitHub Actions run could not be observed from this environment.
 - **Physical-device verification required** (no Android Emulator or ADB available in cloud build):
-  - Visual comparison of `WallpaperFitPreviewScreen` crop framing vs. actual OEM launcher/lock-screen rendering and scrolling parallax.
-  - Real camera/gallery photo imports via Android Photo Picker with EXIF orientations 5–8 and GPS stripping on MediaStore export.
+  - Live network loading of Openverse, Wikimedia Commons, and NASA images on device, plus visual comparison of `WallpaperFitPreviewScreen` crop framing vs. actual OEM launcher/lock-screen rendering and scrolling parallax.
+  - Real camera/gallery photo imports via Android Photo Picker with EXIF orientations 5–8 and GPS EXIF verification on MediaStore export.
   - Live wallpaper video playback (`1080p MP4/WebM`), trim window, poster fallback, mute enforcement, and battery usage under Doze.
   - Android Keystore AES-256-GCM session persistence and token refresh across cold process restarts on hardware.
-  - WorkManager automatic rotation scheduling under OEM battery managers and post-reboot restoration.
+  - WorkManager automatic rotation scheduling (including `15 min`–`Weekly` and overnight windows) under OEM battery managers, Quick Settings tile, widget, and post-reboot restoration.
 - **Live-backend verification required**:
-  - Applying migrations `001`–`003` to Supabase, deploying `backend/worker/index.js` with R2 bindings/secrets, and running end-to-end live sign-in, streaming upload + video poster upload, moderation promotion/hide/reject, reporting, and deletion tests.
+  - Applying migrations `001`–`004` to Supabase, deploying `backend/worker/index.js` + `quota.js` with R2 bindings/secrets, and running end-to-end live sign-in, streaming upload + video poster upload, atomic reservation under concurrency, moderation promotion/hide/reject, reporting, and deletion tests.
   - Final legal review of third-party licenses, Privacy Policy, Terms, and takedown contact workflow.

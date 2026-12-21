@@ -168,8 +168,22 @@ object NasaRightsEvaluator {
             return null
         }
 
+        // Reject explicit non-NASA secondary creator credits as uncertain ownership
+        val secondary = meta.secondaryCreator?.trim()?.lowercase(Locale.US).orEmpty()
+        if (secondary.isNotEmpty() &&
+            !secondary.startsWith("nasa") &&
+            !secondary.startsWith("jpl") &&
+            !secondary.contains("nasa/")
+        ) {
+            return null
+        }
+
         // Exclude explicit creator/credit lines that do not clearly originate from NASA
         val creditMatches = explicitCreditRegex.findAll(combinedText).toList()
+        val hasExplicitNasaCredit = creditMatches.isNotEmpty() && creditMatches.all { match ->
+            val value = match.groupValues[1].trim()
+            value.startsWith("nasa") || value.startsWith("jpl-caltech")
+        }
         if (creditMatches.any { match ->
                 val value = match.groupValues[1].trim()
                 !value.startsWith("nasa") && !value.startsWith("jpl-caltech")
@@ -178,11 +192,17 @@ object NasaRightsEvaluator {
             return null
         }
 
+        val hasExplicitPublicDomainNotice = combinedText.contains("public domain") ||
+            combinedText.contains("u.s. government work") ||
+            combinedText.contains("us government work") ||
+            combinedText.contains("cc0")
+
+        // Do NOT grant Public Domain from center or "nasa " presence heuristics alone.
+        // Require either an explicit NASA/JPL-Caltech credit line or an explicit public-domain notice
+        // accompanied by a NASA creator/center identifier.
         val normalizedCreator = creator.lowercase(Locale.US).trim()
-        val hasVerifiedNasaOrigin = normalizedCreator.startsWith("nasa") ||
-            !meta.center.isNullOrBlank() ||
-            combinedText.contains("nasa ")
-        if (!hasVerifiedNasaOrigin) {
+        val hasNasaIdentity = normalizedCreator.startsWith("nasa") || !meta.center.isNullOrBlank()
+        if (!hasExplicitNasaCredit && !(hasExplicitPublicDomainNotice && hasNasaIdentity)) {
             return null
         }
 
@@ -193,7 +213,7 @@ object NasaRightsEvaluator {
             licenseId = "pdm",
             licenseName = "NASA Public Domain",
             licenseUri = "https://www.nasa.gov/nasa-brand-center/images-and-media/",
-            rightsStatement = "NASA-originated media with no detected third-party or partner restrictions. Non-endorsement rules apply; verify source page before commercial redistribution.",
+            rightsStatement = "Item includes an explicit NASA credit or public-domain notice with no detected third-party or partner restrictions. Non-endorsement rules apply; verify source page before commercial redistribution.",
             attributionText = attribution,
             isDownloadAllowed = true,
             isEditableAllowed = true,
@@ -245,7 +265,7 @@ class NasaProvider(
         val base = item.toDomain(null) ?: return null
         val manifestUrls = runCatching { api.getAssetManifest(providerItemId).collection?.items?.map { it.href }.orEmpty() }
             .getOrDefault(emptyList())
-            .filter { LicensePolicy.isSafeHttpUrl(it) }
+            .mapNotNull { LicensePolicy.normalizeMediaUrl(it) }
 
         val bestDownload = if (base.mediaType == MediaType.VIDEO) {
             manifestUrls.firstOrNull { it.endsWith("~medium.mp4", true) }
@@ -268,9 +288,8 @@ class NasaProvider(
         val meta = data.firstOrNull() ?: return null
         val nasaId = meta.nasaId.takeIf { it.isNotBlank() } ?: return null
         val isVideo = meta.mediaType.equals("video", ignoreCase = true)
-        val thumb = links.firstOrNull { it.rel == "preview" }?.href
-            ?.takeIf { LicensePolicy.isSafeHttpUrl(it) }
-            ?: links.firstOrNull()?.href?.takeIf { LicensePolicy.isSafeHttpUrl(it) }
+        val thumb = LicensePolicy.normalizeMediaUrl(links.firstOrNull { it.rel == "preview" }?.href)
+            ?: LicensePolicy.normalizeMediaUrl(links.firstOrNull()?.href)
             ?: return null
 
         val creator = meta.photographer?.takeIf { it.isNotBlank() }

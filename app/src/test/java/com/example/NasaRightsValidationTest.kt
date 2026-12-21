@@ -59,4 +59,31 @@ class NasaRightsValidationTest {
             )
         }
     }
+
+    @Test
+    fun metadataOnlyCenterAndNonNasaSecondaryCreator_areRejected() {
+        val centerOnly = NasaDataDto(
+            nasaId = "GSFC_NO_CREDIT",
+            title = "NASA Launch Pad View",
+            description = "View of the rocket at sunrise near the water.",
+            center = "GSFC",
+            secondaryCreator = null,
+        )
+        assertNull(
+            "Must not grant pdm solely from meta.center or 'nasa ' keyword",
+            NasaRightsEvaluator.evaluate(centerOnly, "NASA/GSFC"),
+        )
+
+        val externalSecondary = NasaDataDto(
+            nasaId = "JPL_EXT_CREDIT",
+            title = "Mars Horizon",
+            description = "Image Credit: NASA/JPL-Caltech. Public domain.",
+            center = "JPL",
+            secondaryCreator = "Private Photographer LLC",
+        )
+        assertNull(
+            "Must reject item when secondaryCreator is not NASA",
+            NasaRightsEvaluator.evaluate(externalSecondary, "Private Photographer LLC"),
+        )
+    }
 }
