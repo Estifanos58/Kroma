@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.core.database.CollectionDao
 import com.example.core.database.CollectionEntity
 import com.example.core.database.CollectionItemCrossRef
+import com.example.core.database.DownloadDao
 import com.example.core.database.FavoriteDao
 import com.example.core.database.FavoriteEntity
 import com.example.core.database.HistoryDao
@@ -19,6 +20,8 @@ import com.example.domain.model.LocalMedia
 import com.example.domain.model.UserCollection
 import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperTarget
+import com.example.platform.media.MediaInspectorAndImporter
+import com.example.platform.wallpaper.WallpaperApplyManager
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -34,6 +37,7 @@ class LocalLibraryRepository(
     private val collectionDao: CollectionDao,
     private val favoriteDao: FavoriteDao,
     private val historyDao: HistoryDao,
+    private val downloadDao: DownloadDao? = null,
 ) {
     val allWallpapers: Flow<List<Wallpaper>> = wallpaperDao.observeAll().map { list -> list.map { it.toDomain() } }
     val allLocalMedia: Flow<List<LocalMedia>> = localMediaDao.observeAll().map { list -> list.map { it.toDomain() } }
@@ -137,13 +141,23 @@ class LocalLibraryRepository(
 
     suspend fun deleteLocalMedia(id: String, deleteManagedFile: Boolean = true) {
         val existing = localMediaDao.getById(id)
-        if (deleteManagedFile && existing?.isManagedCopy == true) {
-            existing.managedFilePath?.let { path ->
-                runCatching { File(path).delete() }
+        if (deleteManagedFile) {
+            if (existing?.isManagedCopy == true) {
+                WallpaperApplyManager.deleteManagedFileAndOriginal(existing.managedFilePath)
             }
+            runCatching { MediaInspectorAndImporter.posterFileFor(context, id).delete() }
         }
         localMediaDao.deleteById(id)
         favoriteDao.delete(id)
+        collectionDao.removeMediaFromAllCollections(id)
+        historyDao.deleteByMediaId(id)
+        downloadDao?.deleteByMediaId(id)
+        val cachedWp = wallpaperDao.getById(id)
+        if (cachedWp != null && cachedWp.providerId in setOf("local", "editor")) {
+            wallpaperDao.deleteById(id)
+        } else if (cachedWp != null && deleteManagedFile) {
+            wallpaperDao.updateLocalPath(id, null)
+        }
     }
 
     suspend fun createCollection(name: String, description: String = ""): String {
@@ -208,6 +222,8 @@ class LocalLibraryRepository(
         val itemsLinked: Int,
         val favoritesRestored: Int,
         val format: String,
+        val missingMediaIds: List<String> = emptyList(),
+        val missingFavoritesCount: Int = 0,
     )
 
     suspend fun exportCollectionsMetadataJson(cols: List<UserCollection>, favIds: Set<String>): File {
@@ -270,7 +286,10 @@ class LocalLibraryRepository(
 
     /**
      * Non-destructively merges a kroma-library-metadata-v1 or v2 backup JSON into Room.
-     * Existing collections, favorites, and member items are preserved and merged idempotently.
+     * Validates every referenced mediaId against local `wallpapers` / `local_media` tables so
+     * dangling references are never silently created, and reports missing IDs in [RestoreSummary].
+     *
+     * Note: Backups are metadata-only (collections, item order, favorites) and do not embed media files.
      */
     suspend fun importCollectionsMetadataJson(jsonString: String): Result<RestoreSummary> = runCatching {
         val root = JSONObject(jsonString)
@@ -279,13 +298,44 @@ class LocalLibraryRepository(
             "Unsupported backup format: '${format.ifBlank { "missing" }}'."
         }
 
+        val favArray = root.optJSONArray("favorites")
+        val colsArray = root.optJSONArray("collections")
+
+        // Gather all referenced media IDs upfront and validate them in chunks
+        val referencedIds = linkedSetOf<String>()
+        if (favArray != null) {
+            for (i in 0 until favArray.length()) {
+                favArray.optString(i).trim().takeIf { it.isNotBlank() }?.let { referencedIds.add(it) }
+            }
+        }
+        if (colsArray != null) {
+            for (i in 0 until colsArray.length()) {
+                val itemIds = colsArray.optJSONObject(i)?.optJSONArray("itemIds") ?: continue
+                for (j in 0 until itemIds.length()) {
+                    itemIds.optString(j).trim().takeIf { it.isNotBlank() }?.let { referencedIds.add(it) }
+                }
+            }
+        }
+
+        val existingIds = mutableSetOf<String>()
+        referencedIds.chunked(500).forEach { chunk ->
+            existingIds.addAll(wallpaperDao.getExistingIds(chunk))
+            existingIds.addAll(localMediaDao.getExistingIds(chunk))
+        }
+        val missingIds = linkedSetOf<String>()
+
         val now = System.currentTimeMillis()
         var favoritesRestored = 0
-        val favArray = root.optJSONArray("favorites")
+        var missingFavoritesCount = 0
         if (favArray != null) {
             for (i in 0 until favArray.length()) {
                 val mediaId = favArray.optString(i).trim()
                 if (mediaId.isBlank()) continue
+                if (mediaId !in existingIds) {
+                    missingIds.add(mediaId)
+                    missingFavoritesCount++
+                    continue
+                }
                 if (!favoriteDao.isFavorite(mediaId)) {
                     val sourceType = mediaId.substringBefore(":", "restored")
                     favoriteDao.insert(FavoriteEntity(mediaId, sourceType, now))
@@ -297,7 +347,6 @@ class LocalLibraryRepository(
 
         var collectionsRestored = 0
         var itemsLinked = 0
-        val colsArray = root.optJSONArray("collections")
         if (colsArray != null) {
             val existingByName = collectionDao.getAllCollections().associateBy { it.name.lowercase() }.toMutableMap()
             for (i in 0 until colsArray.length()) {
@@ -332,15 +381,20 @@ class LocalLibraryRepository(
 
                 val itemIds = obj.optJSONArray("itemIds")
                 if (itemIds != null) {
+                    var sortIdx = 0
                     for (j in 0 until itemIds.length()) {
                         val mediaId = itemIds.optString(j).trim()
                         if (mediaId.isBlank()) continue
+                        if (mediaId !in existingIds) {
+                            missingIds.add(mediaId)
+                            continue
+                        }
                         collectionDao.addItem(
                             CollectionItemCrossRef(
                                 collectionId = targetId,
                                 mediaId = mediaId,
                                 addedAt = now,
-                                sortOrder = j,
+                                sortOrder = sortIdx++,
                             ),
                         )
                         itemsLinked++
@@ -353,6 +407,8 @@ class LocalLibraryRepository(
             itemsLinked = itemsLinked,
             favoritesRestored = favoritesRestored,
             format = format,
+            missingMediaIds = missingIds.toList(),
+            missingFavoritesCount = missingFavoritesCount,
         )
     }
 

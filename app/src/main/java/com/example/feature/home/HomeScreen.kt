@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Refresh
@@ -30,37 +29,35 @@ import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Spa
 import androidx.compose.material.icons.rounded.ViewQuilt
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
-import com.example.domain.model.MediaType
 import com.example.domain.model.ProviderIssue
 import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperCategories
 import com.example.domain.model.WallpaperCategory
+import com.example.domain.policy.DominantColorBucket
+import com.example.domain.policy.DominantColorHelper
 import com.example.ui.components.EmptyGalleryState
 import com.example.ui.components.IssueBanner
 import com.example.ui.components.KromaAmbientBackdrop
 import com.example.ui.components.KromaGlassIconButton
 import com.example.ui.components.KromaSectionHeader
 import com.example.ui.components.LoadingSkeletonCard
-import com.example.ui.components.SourcePill
 import com.example.ui.components.WallpaperGridCard
 
 private data class QuickMode(
@@ -70,9 +67,9 @@ private data class QuickMode(
 )
 
 private val quickModes = listOf(
-    QuickMode("AMOLED", Icons.Rounded.DarkMode, "amoled"),
+    QuickMode("AMOLED", Icons.Rounded.DarkMode, "dark_amoled"),
     QuickMode("Space", Icons.Rounded.RocketLaunch, "space"),
-    QuickMode("Minimal", Icons.Rounded.Spa, "minimal"),
+    QuickMode("Minimal", Icons.Rounded.Spa, "minimalist"),
     QuickMode("Architecture", Icons.Rounded.ViewQuilt, "architecture"),
 )
 
@@ -89,16 +86,40 @@ fun HomeScreen(
     onRandomClick: () -> Unit,
     onCommunityClick: () -> Unit,
     onCategoryClick: (WallpaperCategory) -> Unit,
+    onColorClick: (DominantColorBucket) -> Unit = {},
     onWallpaperClick: (Wallpaper) -> Unit,
     onPreviewAndSet: (Wallpaper) -> Unit,
     onToggleFavorite: (Wallpaper) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    KromaAmbientBackdrop(modifier = modifier) {
+    val heroSlides = remember(dailyWallpaper, featured, spaceFeed) {
+        buildList {
+            if (dailyWallpaper != null) add(dailyWallpaper)
+            addAll(featured.take(3))
+            addAll(spaceFeed.take(2))
+        }.distinctBy { it.id }.take(5)
+    }
+
+    var activeHero by remember(heroSlides) { mutableStateOf(heroSlides.firstOrNull()) }
+    val primaryFallback = MaterialTheme.colorScheme.primary
+    val ambientAccent = remember(activeHero, primaryFallback) {
+        val hex = activeHero?.dominantColor
+        val parsed = DominantColorHelper.parseRgb(hex)
+        when {
+            parsed != null -> Color(parsed.first, parsed.second, parsed.third)
+            else -> activeHero?.categoryIds?.firstNotNullOfOrNull { id ->
+                WallpaperCategories.findById(id)?.accentHex?.let { Color(it) }
+            } ?: primaryFallback
+        }
+    }
+
+    KromaAmbientBackdrop(modifier = modifier, accentColor = ambientAccent) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 112.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("home_feed_list"),
+            contentPadding = PaddingValues(bottom = 116.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             // Editorial Top Header
             item {
@@ -124,7 +145,7 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
+                                    .background(ambientAccent),
                             )
                             Text(
                                 text = "Openverse · Wikimedia · NASA",
@@ -170,31 +191,31 @@ fun HomeScreen(
                 }
             }
 
-            // Wallpaper of the Day Cinematic Hero
+            // Editorial Hero Carousel
             item {
-                if (isLoading && dailyWallpaper == null) {
+                if (isLoading && heroSlides.isEmpty()) {
                     LoadingSkeletonCard(
                         aspectRatio = 1.05f,
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
-                } else if (dailyWallpaper != null) {
-                    DailyWallpaperHero(
-                        wallpaper = dailyWallpaper,
-                        onClick = { onWallpaperClick(dailyWallpaper) },
-                        onPreviewAndSet = { onPreviewAndSet(dailyWallpaper) },
-                        modifier = Modifier.padding(horizontal = 16.dp),
+                } else if (heroSlides.isNotEmpty()) {
+                    EditorialHeroCarousel(
+                        slides = heroSlides,
+                        onWallpaperClick = onWallpaperClick,
+                        onPreviewAndSet = onPreviewAndSet,
+                        onActiveSlideChanged = { activeHero = it },
                     )
                 }
             }
 
-            // Quick Mode Strip
+            // Quick Mode Strip (exact WallpaperCategories IDs!)
             item {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(quickModes, key = { it.categoryId }) { mode ->
-                        val cat = WallpaperCategories.all.firstOrNull { it.id == mode.categoryId }
+                        val cat = WallpaperCategories.findById(mode.categoryId)
                         Surface(
                             modifier = Modifier
                                 .height(48.dp)
@@ -227,7 +248,73 @@ fun HomeScreen(
                 }
             }
 
-            // Categories Carousel
+            // Curated Mood Shelves
+            item {
+                KromaSectionHeader("Moods", "Atmospheres built for AMOLED screens")
+                Spacer(modifier = Modifier.height(12.dp))
+                MoodShelfRow(onMoodClick = onCategoryClick)
+            }
+
+            // Color Palette Discovery Shelf
+            item {
+                KromaSectionHeader("By Palette", "Browse wallpapers by visual tone")
+                Spacer(modifier = Modifier.height(12.dp))
+                ColorPaletteShelfRow(onColorClick = onColorClick)
+            }
+
+            // Featured row
+            item {
+                KromaSectionHeader("Featured", "Curated across open sources")
+                Spacer(modifier = Modifier.height(12.dp))
+                if (isLoading && featured.isEmpty()) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(3) { LoadingSkeletonCard(Modifier.width(176.dp)) }
+                    }
+                } else if (featured.isNotEmpty()) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(featured, key = { "feat_${it.id}" }) { wp ->
+                            WallpaperGridCard(
+                                wallpaper = wp,
+                                isFavorite = wp.id in favoriteIds,
+                                onClick = { onWallpaperClick(wp) },
+                                onToggleFavorite = { onToggleFavorite(wp) },
+                                modifier = Modifier.width(182.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Space & Science (NASA Live)
+            if (spaceFeed.isNotEmpty()) {
+                item {
+                    KromaSectionHeader("NASA Space Archive", "Rights-checked Images & Video Library")
+                    Spacer(modifier = Modifier.height(12.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(spaceFeed, key = { "nasa_${it.id}" }) { wp ->
+                            WallpaperGridCard(
+                                wallpaper = wp,
+                                isFavorite = wp.id in favoriteIds,
+                                onClick = { onWallpaperClick(wp) },
+                                onToggleFavorite = { onToggleFavorite(wp) },
+                                aspectRatio = 1.32f,
+                                modifier = Modifier.width(256.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // All Collections Strip
             item {
                 KromaSectionHeader("Collections", "Rights-verified curated themes")
                 Spacer(modifier = Modifier.height(10.dp))
@@ -269,58 +356,6 @@ fun HomeScreen(
                 }
             }
 
-            // Featured row
-            item {
-                KromaSectionHeader("Featured", "Curated across open sources")
-                Spacer(modifier = Modifier.height(12.dp))
-                if (isLoading && featured.isEmpty()) {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(3) { LoadingSkeletonCard(Modifier.width(176.dp)) }
-                    }
-                } else if (featured.isNotEmpty()) {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(featured, key = { "feat_${it.id}" }) { wp ->
-                            WallpaperGridCard(
-                                wallpaper = wp,
-                                isFavorite = wp.id in favoriteIds,
-                                onClick = { onWallpaperClick(wp) },
-                                onToggleFavorite = { onToggleFavorite(wp) },
-                                modifier = Modifier.width(180.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Space & Science (NASA Live)
-            if (spaceFeed.isNotEmpty()) {
-                item {
-                    KromaSectionHeader("NASA Space Archive", "Images & Video Library")
-                    Spacer(modifier = Modifier.height(12.dp))
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(spaceFeed, key = { "nasa_${it.id}" }) { wp ->
-                            WallpaperGridCard(
-                                wallpaper = wp,
-                                isFavorite = wp.id in favoriteIds,
-                                onClick = { onWallpaperClick(wp) },
-                                onToggleFavorite = { onToggleFavorite(wp) },
-                                aspectRatio = 1.32f,
-                                modifier = Modifier.width(252.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
             // Latest Discoveries 2-column rows
             if (latest.isNotEmpty()) {
                 item {
@@ -349,7 +384,7 @@ fun HomeScreen(
                 }
             }
 
-            if (!isLoading && dailyWallpaper == null && featured.isEmpty() && latest.isEmpty()) {
+            if (!isLoading && heroSlides.isEmpty() && featured.isEmpty() && latest.isEmpty()) {
                 item {
                     EmptyGalleryState(
                         title = "You're offline or sources are resting",
@@ -357,122 +392,6 @@ fun HomeScreen(
                         actionLabel = "Retry discovery",
                         onAction = onRefresh,
                     )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DailyWallpaperHero(
-    wallpaper: Wallpaper,
-    onClick: () -> Unit,
-    onPreviewAndSet: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val shape = RoundedCornerShape(28.dp)
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(320.dp)
-            .clip(shape)
-            .clickable(onClick = onClick)
-            .testTag("daily_wallpaper_hero"),
-        shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(
-            0.9.dp,
-            Brush.verticalGradient(
-                listOf(
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                    Color.White.copy(alpha = 0.12f),
-                ),
-            ),
-        ),
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            AsyncImage(
-                model = wallpaper.previewUri,
-                contentDescription = wallpaper.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.18f),
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.55f),
-                                Color.Black.copy(alpha = 0.94f),
-                            ),
-                        ),
-                    ),
-            )
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SourcePill("Wallpaper of the Day", accent = true)
-                SourcePill(wallpaper.providerId.replaceFirstChar { it.uppercase() })
-            }
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = wallpaper.title,
-                    style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold),
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "${wallpaper.creator} · ${wallpaper.license.licenseName}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.80f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(end = 10.dp),
-                    )
-                    if (wallpaper.mediaType == MediaType.IMAGE) {
-                        Button(
-                            onClick = onPreviewAndSet,
-                            shape = RoundedCornerShape(999.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("hero_preview_and_set_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CropFree,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Preview & Set",
-                                style = MaterialTheme.typography.labelLarge,
-                                softWrap = false,
-                            )
-                        }
-                    }
                 }
             }
         }

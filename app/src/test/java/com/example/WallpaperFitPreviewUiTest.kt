@@ -1,5 +1,7 @@
 package com.example
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -16,11 +18,14 @@ import com.example.domain.policy.WallpaperCropSpec
 import com.example.feature.detail.WallpaperFitPreviewScreen
 import com.example.ui.theme.KromaTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
+import java.io.FileOutputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -29,27 +34,40 @@ class WallpaperFitPreviewUiTest {
     @get:Rule
     val composeTestRule = createComposeRule()
 
-    private fun sampleWallpaper() = Wallpaper(
+    private fun sampleWallpaper(localPath: String? = null) = Wallpaper(
         id = "test:1",
         providerId = "nasa",
         providerItemId = "1",
         mediaType = MediaType.IMAGE,
         title = "Carina Nebula",
-        previewUri = "",
-        thumbnailUri = "",
-        downloadUri = "",
+        previewUri = "https://example.org/thumb.jpg",
+        thumbnailUri = "https://example.org/thumb.jpg",
+        downloadUri = "https://example.org/full.jpg",
+        localFilePath = localPath,
         width = 2160,
         height = 4800,
         license = LicenseInfo("pdm", "NASA Public Domain", "", "", "", true, true, true, true, false, false),
         orientation = WallpaperOrientation.PORTRAIT,
     )
 
+    private fun withTempCanonicalImage(block: (File) -> Unit) {
+        val file = File.createTempFile("kroma_preview_canonical_", ".jpg")
+        try {
+            val bmp = Bitmap.createBitmap(200, 400, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) }
+            FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            bmp.recycle()
+            block(file)
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test
     fun confirmButton_disabledWhileDownloadingCanonicalOriginal() {
         composeTestRule.setContent {
             KromaTheme {
                 WallpaperFitPreviewScreen(
-                    wallpaper = sampleWallpaper(),
+                    wallpaper = sampleWallpaper(localPath = null),
                     screenWidthPx = 1080,
                     screenHeightPx = 2400,
                     isApplying = false,
@@ -66,38 +84,65 @@ class WallpaperFitPreviewUiTest {
     }
 
     @Test
-    fun presetTargetOverlayAndConfirm_emitExactCropSpec() {
-        var appliedTarget: WallpaperTarget? = null
-        var appliedSpec: WallpaperCropSpec? = null
-
+    fun failedDownload_disablesConfirmAndShowsRetryWithoutThumbnailFallback() {
+        var retried = false
         composeTestRule.setContent {
             KromaTheme {
                 WallpaperFitPreviewScreen(
-                    wallpaper = sampleWallpaper(),
+                    wallpaper = sampleWallpaper(localPath = null),
                     screenWidthPx = 1080,
                     screenHeightPx = 2400,
                     isApplying = false,
-                    statusMessage = null,
+                    statusMessage = "HTTP 503",
                     isDownloadingOriginal = false,
+                    downloadError = "Download failed (HTTP 503)",
+                    onRetryDownload = { retried = true },
                     onBack = {},
-                    onConfirmApply = { target, spec ->
-                        appliedTarget = target
-                        appliedSpec = spec
-                    },
+                    onConfirmApply = { _, _ -> },
                 )
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("fit_preview_confirm_button").assertIsEnabled()
+        composeTestRule.onNodeWithTag("fit_preview_confirm_button").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("fit_preview_error_state").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fit_preview_retry_button").assertIsDisplayed().performClick()
+        assertTrue(retried)
+    }
 
-        // Switch crop preset to 9:16 -> target becomes 1080x1920
-        composeTestRule.onNodeWithTag("fit_preset_RATIO_9_16").performClick()
-        composeTestRule.onNodeWithTag("fit_overlay_mode_2").performClick() // Lock overlay
-        composeTestRule.onNodeWithTag("fit_target_LOCK").performClick()
-        composeTestRule.waitForIdle()
+    @Test
+    fun presetTargetOverlayAndConfirm_emitExactCropSpecWhenCanonicalFileExists() {
+        var appliedTarget: WallpaperTarget? = null
+        var appliedSpec: WallpaperCropSpec? = null
 
-        composeTestRule.onNodeWithTag("fit_preview_confirm_button").performClick()
-        composeTestRule.waitForIdle()
+        withTempCanonicalImage { canonicalFile ->
+            composeTestRule.setContent {
+                KromaTheme {
+                    WallpaperFitPreviewScreen(
+                        wallpaper = sampleWallpaper(localPath = canonicalFile.absolutePath),
+                        screenWidthPx = 1080,
+                        screenHeightPx = 2400,
+                        isApplying = false,
+                        statusMessage = null,
+                        isDownloadingOriginal = false,
+                        onBack = {},
+                        onConfirmApply = { target, spec ->
+                            appliedTarget = target
+                            appliedSpec = spec
+                        },
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("fit_preview_confirm_button").assertIsEnabled()
+
+            composeTestRule.onNodeWithTag("fit_preset_RATIO_9_16").performClick()
+            composeTestRule.onNodeWithTag("fit_overlay_mode_2").performClick()
+            composeTestRule.onNodeWithTag("fit_target_LOCK").performClick()
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag("fit_preview_confirm_button").performClick()
+            composeTestRule.waitForIdle()
+        }
 
         assertEquals(WallpaperTarget.LOCK, appliedTarget)
         assertEquals(1080, appliedSpec?.targetWidthPx)
@@ -109,25 +154,27 @@ class WallpaperFitPreviewUiTest {
     fun resetButton_restoresExactPhoneDimensions() {
         var appliedSpec: WallpaperCropSpec? = null
 
-        composeTestRule.setContent {
-            KromaTheme {
-                WallpaperFitPreviewScreen(
-                    wallpaper = sampleWallpaper(),
-                    screenWidthPx = 1080,
-                    screenHeightPx = 2400,
-                    isApplying = false,
-                    statusMessage = null,
-                    isDownloadingOriginal = false,
-                    onBack = {},
-                    onConfirmApply = { _, spec -> appliedSpec = spec },
-                )
+        withTempCanonicalImage { canonicalFile ->
+            composeTestRule.setContent {
+                KromaTheme {
+                    WallpaperFitPreviewScreen(
+                        wallpaper = sampleWallpaper(localPath = canonicalFile.absolutePath),
+                        screenWidthPx = 1080,
+                        screenHeightPx = 2400,
+                        isApplying = false,
+                        statusMessage = null,
+                        isDownloadingOriginal = false,
+                        onBack = {},
+                        onConfirmApply = { _, spec -> appliedSpec = spec },
+                    )
+                }
             }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("fit_preset_SQUARE_1_1").performClick()
+            composeTestRule.onNodeWithTag("fit_preview_reset_button").performClick()
+            composeTestRule.onNodeWithTag("fit_preview_confirm_button").performClick()
+            composeTestRule.waitForIdle()
         }
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("fit_preset_SQUARE_1_1").performClick()
-        composeTestRule.onNodeWithTag("fit_preview_reset_button").performClick()
-        composeTestRule.onNodeWithTag("fit_preview_confirm_button").performClick()
-        composeTestRule.waitForIdle()
 
         assertEquals(1080, appliedSpec?.targetWidthPx)
         assertEquals(2400, appliedSpec?.targetHeightPx)

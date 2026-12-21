@@ -49,6 +49,8 @@ data class WallpaperCropSpec(
     val normPanY: Float = 0f,
     val targetWidthPx: Int = 1080,
     val targetHeightPx: Int = 2400,
+    val dimAmount: Float = 0f,
+    val blurAmount: Float = 0f,
 ) {
     fun clamped(): WallpaperCropSpec = copy(
         zoom = zoom.coerceIn(1f, 4f),
@@ -56,7 +58,12 @@ data class WallpaperCropSpec(
         normPanY = normPanY.coerceIn(-1f, 1f),
         targetWidthPx = targetWidthPx.coerceAtLeast(1),
         targetHeightPx = targetHeightPx.coerceAtLeast(1),
+        dimAmount = dimAmount.coerceIn(0f, WallpaperCropMath.MAX_DIM_AMOUNT),
+        blurAmount = blurAmount.coerceIn(0f, 1f),
     )
+
+    val hasReadabilityEffects: Boolean
+        get() = dimAmount > 0.005f || blurAmount > 0.005f
 }
 
 /**
@@ -87,6 +94,26 @@ object WallpaperCropMath {
 
     const val MIN_HIGH_RES_CAP = 2560
     const val MAX_HIGH_RES_CAP = 4096
+    const val MAX_DIM_AMOUNT = 0.75f
+    const val MAX_BLUR_RADIUS_DP = 22f
+
+    /**
+     * Converts normalized [blurAmount] (0..1) into the Compose blur radius in dp used on preview.
+     */
+    fun blurRadiusDp(blurAmount: Float): Float =
+        blurAmount.coerceIn(0f, 1f) * MAX_BLUR_RADIUS_DP
+
+    /**
+     * Converts normalized [blurAmount] (0..1) into a proportional working box-blur radius for
+     * bitmap rendering so a given slider value produces consistent softness across screen sizes.
+     */
+    fun computeBitmapBlurRadius(width: Int, height: Int, blurAmount: Float): Int {
+        val clamped = blurAmount.coerceIn(0f, 1f)
+        if (clamped <= 0.005f) return 0
+        val shortEdge = min(width.coerceAtLeast(1), height.coerceAtLeast(1))
+        val targetFraction = clamped * 0.035f
+        return (shortEdge * targetFraction).roundToInt().coerceIn(1, 36)
+    }
 
     /**
      * Returns a memory-safe decode/render ceiling scaled to the device's actual screen resolution.

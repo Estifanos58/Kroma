@@ -74,6 +74,7 @@ data class DiscoveryUiState(
     val editingTarget: Pair<File, Wallpaper>? = null,
     val fitPreviewWallpaper: Wallpaper? = null,
     val isDownloadingFitPreview: Boolean = false,
+    val fitPreviewError: String? = null,
     val isApplyingWallpaper: Boolean = false,
     val activeToast: String? = null,
 )
@@ -192,6 +193,30 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
         runExploreSearch(reset = true)
     }
 
+    fun selectColorForExplore(bucket: com.example.domain.policy.DominantColorBucket) {
+        val colorQuery = when (bucket) {
+            com.example.domain.policy.DominantColorBucket.OBSIDIAN -> "obsidian black dark minimalist amoled"
+            com.example.domain.policy.DominantColorBucket.SILVER -> "minimal white silver mist monochrome"
+            com.example.domain.policy.DominantColorBucket.EMERALD -> "emerald teal green forest aurora"
+            com.example.domain.policy.DominantColorBucket.OCEAN -> "deep blue ocean nebula twilight"
+            com.example.domain.policy.DominantColorBucket.VIOLET -> "violet purple lavender galaxy night"
+            com.example.domain.policy.DominantColorBucket.CRIMSON -> "crimson red sunset magma mars"
+            com.example.domain.policy.DominantColorBucket.AMBER -> "amber gold desert sunset warm"
+        }
+        _ui.update {
+            it.copy(
+                exploreQuery = WallpaperQuery(
+                    text = colorQuery,
+                    categoryId = null,
+                    providerFilter = null,
+                    dominantColor = null,
+                    page = 1,
+                ),
+            )
+        }
+        runExploreSearch(reset = true)
+    }
+
     fun runExploreSearch(reset: Boolean = true) {
         val q = _ui.value.exploreQuery.let { if (reset) it.copy(page = 1) else it.copy(page = it.page + 1) }
         viewModelScope.launch {
@@ -276,6 +301,7 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
                 it.copy(
                     fitPreviewWallpaper = wallpaper,
                     isDownloadingFitPreview = false,
+                    fitPreviewError = null,
                     statusMessage = null,
                 )
             }
@@ -285,6 +311,7 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 fitPreviewWallpaper = wallpaper,
                 isDownloadingFitPreview = true,
+                fitPreviewError = null,
                 statusMessage = "Downloading canonical full-resolution image…",
             )
         }
@@ -301,6 +328,7 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
                             fitPreviewWallpaper = updated,
                             selectedWallpaper = if (state.selectedWallpaper?.id == wallpaper.id) updated else state.selectedWallpaper,
                             isDownloadingFitPreview = false,
+                            fitPreviewError = null,
                             statusMessage = null,
                         )
                     } else {
@@ -313,6 +341,7 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
                     if (state.fitPreviewWallpaper?.id == wallpaper.id) {
                         state.copy(
                             isDownloadingFitPreview = false,
+                            fitPreviewError = msg,
                             statusMessage = msg,
                             activeToast = msg,
                         )
@@ -324,11 +353,17 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun retryFitPreviewDownload() {
+        val wp = _ui.value.fitPreviewWallpaper ?: return
+        openFitPreview(wp)
+    }
+
     fun closeFitPreview() {
         _ui.update {
             it.copy(
                 fitPreviewWallpaper = null,
                 isDownloadingFitPreview = false,
+                fitPreviewError = null,
                 isApplyingWallpaper = false,
             )
         }
@@ -338,28 +373,22 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun applySelectedStatic(target: WallpaperTarget, cropSpec: WallpaperCropSpec) {
         val wp = _ui.value.fitPreviewWallpaper ?: _ui.value.selectedWallpaper ?: return
+        val localPath = wp.localFilePath
+        val file = localPath?.let { File(it) }?.takeIf { it.exists() }
+        if (file == null) {
+            val msg = "Canonical full-resolution image is not downloaded yet. Retry download before applying."
+            _ui.update {
+                it.copy(
+                    isApplyingWallpaper = false,
+                    fitPreviewError = msg,
+                    statusMessage = msg,
+                    activeToast = msg,
+                )
+            }
+            return
+        }
         viewModelScope.launch {
-            _ui.update { it.copy(isApplyingWallpaper = true, statusMessage = null) }
-            var localPath = wp.localFilePath
-            if (localPath == null || !File(localPath).exists()) {
-                _ui.update { it.copy(statusMessage = "Downloading full-resolution image…") }
-                val dl = container.downloadManager.downloadWallpaper(wp)
-                if (dl.isFailure) {
-                    _ui.update {
-                        it.copy(
-                            isApplyingWallpaper = false,
-                            statusMessage = dl.exceptionOrNull()?.message ?: "Download failed.",
-                            activeToast = dl.exceptionOrNull()?.message ?: "Download failed.",
-                        )
-                    }
-                    return@launch
-                }
-                localPath = dl.getOrNull()?.absolutePath
-            }
-            val file = localPath?.let { File(it) } ?: run {
-                _ui.update { it.copy(isApplyingWallpaper = false) }
-                return@launch
-            }
+            _ui.update { it.copy(isApplyingWallpaper = true, statusMessage = null, fitPreviewError = null) }
             when (val res = container.wallpaperApplyManager.applyStaticWallpaper(file, target, cropSpec = cropSpec)) {
                 is ApplyWallpaperResult.Success -> {
                     val updatedWp = wp.copy(localFilePath = localPath)
@@ -577,7 +606,12 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
             val restoreRes = container.libraryRepository.importCollectionsMetadataJson(json)
             if (restoreRes.isSuccess) {
                 val summary = restoreRes.getOrThrow()
-                toast("Restored ${summary.collectionsRestored} collection(s), ${summary.itemsLinked} link(s), ${summary.favoritesRestored} favorite(s).")
+                val missingNote = if (summary.missingMediaIds.isNotEmpty()) {
+                    " Skipped ${summary.missingMediaIds.size} missing media reference(s) (metadata-only backup)."
+                } else {
+                    ""
+                }
+                toast("Restored ${summary.collectionsRestored} collection(s), ${summary.itemsLinked} link(s), ${summary.favoritesRestored} favorite(s).$missingNote")
             } else {
                 toast("Invalid backup JSON: ${restoreRes.exceptionOrNull()?.message}")
             }

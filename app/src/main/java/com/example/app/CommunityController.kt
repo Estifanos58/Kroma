@@ -11,6 +11,7 @@ import com.example.domain.model.ReportEntry
 import com.example.domain.model.UploadQuotaStatus
 import com.example.platform.media.ImportResult
 import com.example.platform.media.MediaInspectorAndImporter
+import com.example.platform.wallpaper.WallpaperApplyManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -68,6 +69,7 @@ class CommunityController(
             return
         }
         scope.launch {
+            communityRepository.restoreSession()
             communityRepository.refreshBackendStatus()
             val feedRes = communityRepository.fetchApprovedFeed()
             if (feedRes.isSuccess) {
@@ -129,9 +131,11 @@ class CommunityController(
     }
 
     fun signOut() {
-        communityRepository.signOut()
-        _ui.update { it.copy(myUploads = emptyList(), moderationQueue = emptyList(), statusMessage = "Signed out.") }
-        onToast("Signed out.")
+        scope.launch {
+            communityRepository.signOut()
+            _ui.update { it.copy(myUploads = emptyList(), moderationQueue = emptyList(), statusMessage = "Signed out.") }
+            onToast("Signed out.")
+        }
     }
 
     fun publishUri(
@@ -140,6 +144,7 @@ class CommunityController(
         description: String,
         categoryId: String,
         rightsAccepted: Boolean,
+        termsAccepted: Boolean = true,
     ) {
         scope.launch {
             if (!isUploadsEnabled) {
@@ -150,6 +155,12 @@ class CommunityController(
             }
             if (!authState.value.isSignedIn) {
                 val msg = "Sign in first to publish to the community feed."
+                _ui.update { it.copy(statusMessage = msg) }
+                onToast(msg)
+                return@launch
+            }
+            if (!termsAccepted) {
+                val msg = "Please accept the Terms of Use before uploading."
                 _ui.update { it.copy(statusMessage = msg) }
                 onToast(msg)
                 return@launch
@@ -170,31 +181,39 @@ class CommunityController(
             }
             val success = importResult as ImportResult.Success
             val localFile = success.entity.managedFilePath?.let { File(it) }
+            val posterFile = success.posterPath?.let { File(it) }?.takeIf { it.exists() }
             if (localFile == null || !localFile.exists()) {
                 _ui.update { it.copy(uploadProgress = null, statusMessage = "Could not stage selected file.") }
                 return@launch
             }
 
-            val uploadRes = communityRepository.publishWallpaperWithProgress(
-                request = PublishRequest(
-                    file = localFile,
-                    mimeType = success.entity.mimeType,
-                    title = title,
-                    description = description,
-                    categoryId = categoryId,
-                    width = success.entity.width,
-                    height = success.entity.height,
-                    durationMs = success.entity.durationMs,
-                    attributionText = authState.value.displayName ?: "Creator",
-                    rightsAccepted = true,
-                ),
-                onProgress = { pct ->
-                    _ui.update { it.copy(uploadProgress = pct, statusMessage = "Uploading to R2 ($pct%)…") }
-                },
-            )
-            // Remove temporary staging copy after upload attempt completes
-            runCatching { localFile.delete() }
-            success.posterPath?.let { p -> runCatching { File(p).delete() } }
+            val uploadRes = try {
+                communityRepository.publishWallpaperWithProgress(
+                    request = PublishRequest(
+                        file = localFile,
+                        mimeType = success.entity.mimeType,
+                        title = title,
+                        description = description,
+                        categoryId = categoryId,
+                        width = success.entity.width,
+                        height = success.entity.height,
+                        durationMs = success.entity.durationMs,
+                        attributionText = authState.value.displayName ?: "Creator",
+                        rightsAccepted = true,
+                        termsAccepted = true,
+                        termsVersion = PublishRequest.CURRENT_TERMS_VERSION,
+                        posterFile = posterFile,
+                        posterMimeType = "image/jpeg",
+                    ),
+                    onProgress = { pct ->
+                        _ui.update { it.copy(uploadProgress = pct, statusMessage = "Uploading to R2 ($pct%)…") }
+                    },
+                )
+            } finally {
+                // Remove temporary staging copy, any untouched _orig sibling, and poster copy
+                WallpaperApplyManager.deleteManagedFileAndOriginal(localFile.absolutePath)
+                posterFile?.let { runCatching { it.delete() } }
+            }
 
             if (uploadRes.isSuccess) {
                 val msg = "Submitted for moderation review. Check My Uploads for status."

@@ -16,6 +16,7 @@ import com.example.data.provider.WikimediaApi
 import com.example.data.provider.WikimediaProvider
 import com.example.data.repository.CommunityRepository
 import com.example.data.repository.DownloadManagerRepository
+import com.example.data.repository.EncryptedSessionTokenStore
 import com.example.data.repository.LocalLibraryRepository
 import com.example.data.repository.WallpaperDiscoveryRepository
 import com.example.platform.media.MediaInspectorAndImporter
@@ -66,6 +67,7 @@ class KromaContainer(context: Context) {
         collectionDao = database.collectionDao(),
         favoriteDao = database.favoriteDao(),
         historyDao = database.historyDao(),
+        downloadDao = database.downloadDao(),
     )
 
     val downloadManager = DownloadManagerRepository(
@@ -78,6 +80,7 @@ class KromaContainer(context: Context) {
     val communityRepository = CommunityRepository(
         httpClient = httpClient,
         moderationDao = database.moderationDao(),
+        tokenStore = EncryptedSessionTokenStore(appContext),
     )
 
     val wallpaperApplyManager = WallpaperApplyManager(appContext)

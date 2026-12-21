@@ -5,6 +5,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -149,6 +155,8 @@ private fun KromaRootApp(
             onBack = viewModel::closeFitPreview,
             onConfirmApply = viewModel::applySelectedStatic,
             isDownloadingOriginal = ui.isDownloadingFitPreview,
+            downloadError = ui.fitPreviewError,
+            onRetryDownload = viewModel::retryFitPreviewDownload,
         )
         return
     }
@@ -210,7 +218,9 @@ private fun KromaRootApp(
             onSignIn = viewModel.community::signIn,
             onSignUp = viewModel.community::signUp,
             onSignOut = viewModel.community::signOut,
-            onPublishUri = viewModel.community::publishUri,
+            onPublishUri = { uri, title, description, categoryId, rightsAccepted, termsAccepted ->
+                viewModel.community.publishUri(uri, title, description, categoryId, rightsAccepted, termsAccepted)
+            },
             onToggleLike = viewModel.community::toggleLike,
             onDeletePost = viewModel.community::deletePost,
             onModeratePost = viewModel.community::moderatePost,
@@ -262,27 +272,39 @@ private fun KromaRootApp(
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    when (currentTab) {
-                        0 -> HomeScreen(
-                            dailyWallpaper = ui.dailyWallpaper,
-                            featured = ui.featured,
-                            latest = ui.latest,
-                            spaceFeed = ui.spaceFeed,
-                            isLoading = ui.isHomeLoading,
-                            issues = ui.homeIssues,
-                            favoriteIds = favoriteIds,
-                            onRefresh = viewModel::loadHomeFeeds,
-                            onRandomClick = viewModel::openRandomWallpaper,
-                            onCommunityClick = { showCommunity = true },
-                            onCategoryClick = { cat ->
-                                viewModel.selectCategoryForExplore(cat)
-                                currentTab = 1
-                            },
-                            onWallpaperClick = viewModel::openWallpaper,
-                            onPreviewAndSet = viewModel::openFitPreview,
-                            onToggleFavorite = viewModel::toggleFavorite,
-                        )
-                        1 -> ExploreScreen(
+                    AnimatedContent(
+                        targetState = currentTab,
+                        transitionSpec = {
+                            (fadeIn(animationSpec = tween(210)) + scaleIn(initialScale = 0.985f, animationSpec = tween(210)))
+                                .togetherWith(fadeOut(animationSpec = tween(130)))
+                        },
+                        label = "kroma_tab_transition",
+                    ) { tabIndex ->
+                        when (tabIndex) {
+                            0 -> HomeScreen(
+                                dailyWallpaper = ui.dailyWallpaper,
+                                featured = ui.featured,
+                                latest = ui.latest,
+                                spaceFeed = ui.spaceFeed,
+                                isLoading = ui.isHomeLoading,
+                                issues = ui.homeIssues,
+                                favoriteIds = favoriteIds,
+                                onRefresh = viewModel::loadHomeFeeds,
+                                onRandomClick = viewModel::openRandomWallpaper,
+                                onCommunityClick = { showCommunity = true },
+                                onCategoryClick = { cat ->
+                                    viewModel.selectCategoryForExplore(cat)
+                                    currentTab = 1
+                                },
+                                onColorClick = { bucket ->
+                                    viewModel.selectColorForExplore(bucket)
+                                    currentTab = 1
+                                },
+                                onWallpaperClick = viewModel::openWallpaper,
+                                onPreviewAndSet = viewModel::openFitPreview,
+                                onToggleFavorite = viewModel::toggleFavorite,
+                            )
+                            1 -> ExploreScreen(
                             query = ui.exploreQuery,
                             results = ui.exploreResults,
                             isLoading = ui.isExploreLoading,
@@ -363,6 +385,7 @@ private fun KromaRootApp(
                             onClearCache = viewModel::clearCache,
                             onOpenCommunity = { showCommunity = true },
                         )
+                        }
                     }
 
                     // Snackbar positioned cleanly above floating pill nav bar

@@ -33,8 +33,25 @@ jobs:
       - name: Check Cloudflare Worker syntax
         run: node --check backend/worker/index.js
 
+      - name: Run Cloudflare Worker security & quota tests
+        run: node --test backend/worker/index.test.mjs
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Generate ephemeral debug keystore for CI
+        if: ${{ hashFiles('debug.keystore') == '' }}
+        run: |
+          keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -storetype JKS \
+            -storepass android \
+            -keypass android \
+            -alias androiddebugkey \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
 
       - name: Assemble debug APK
         run: ./gradlew :app:assembleDebug --stacktrace

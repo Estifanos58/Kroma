@@ -252,6 +252,54 @@ class RotationWorkerTest {
         assertTrue(errorExecutor.execute() is RotationExecutionOutcome.RetryLater)
     }
 
+    @Test
+    fun `executor rotates for Quick Settings even when paused and maps tile states`() = runTest {
+        val qsExecutor = RotationExecutor(
+            RotationDependencies(
+                loadSchedule = { sampleSchedule(enabled = false, paused = true, windowStartHour = 8, windowEndHour = 9) },
+                saveSchedule = {},
+                loadSettings = { AppSettings() },
+                loadPlaylist = { RotationPlaylist("p1", "AMOLED", true, listOf("a1"), emptySet(), 0L) },
+                loadLocalImages = { listOf(sampleWallpaper("a1", "Midnight Peak With Very Long Title", categoryIds = listOf("dark_amoled"), path = "/tmp/a1.jpg")) },
+                fileExists = { true },
+                isNetworkAllowed = { false },
+                fetchAndDownloadAmoled = { null },
+                applyWallpaper = { _, target -> ApplyWallpaperResult.Success("ok", target) },
+                recordAppliedHistory = { _, _, _ -> },
+                notifyApplied = { _, _ -> },
+                refreshWidget = { _, _ -> },
+                nowMs = { noonMs },
+                timeZone = utc,
+            ),
+        )
+        val outcome = qsExecutor.execute(ignoreScheduleWindow = true, ignoreEnabledState = true)
+        assertTrue(outcome is RotationExecutionOutcome.Applied)
+
+        val (appliedState, appliedSub) = com.example.platform.tile.KromaRotateTileService.resolveTileSubtitleForOutcome(
+            outcome = outcome,
+            emptyLabel = "Empty",
+            errorLabel = "Error",
+        )
+        assertEquals(android.service.quicksettings.Tile.STATE_ACTIVE, appliedState)
+        assertTrue(appliedSub.length <= 26)
+
+        val (skipState, skipSub) = com.example.platform.tile.KromaRotateTileService.resolveTileSubtitleForOutcome(
+            outcome = RotationExecutionOutcome.Skipped("none"),
+            emptyLabel = "No local wallpapers",
+            errorLabel = "Error",
+        )
+        assertEquals(android.service.quicksettings.Tile.STATE_INACTIVE, skipState)
+        assertEquals("No local wallpapers", skipSub)
+
+        val (errState, errSub) = com.example.platform.tile.KromaRotateTileService.resolveTileSubtitleForOutcome(
+            outcome = RotationExecutionOutcome.RetryLater("boom"),
+            emptyLabel = "Empty",
+            errorLabel = "Could not rotate",
+        )
+        assertEquals(android.service.quicksettings.Tile.STATE_INACTIVE, errState)
+        assertEquals("Could not rotate", errSub)
+    }
+
     private fun sampleSchedule(
         enabled: Boolean = true,
         paused: Boolean = false,

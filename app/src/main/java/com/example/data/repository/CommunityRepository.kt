@@ -17,12 +17,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import okio.BufferedSink
 import okio.source
 import org.json.JSONArray
@@ -33,14 +36,16 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 
+/**
+ * Public auth state intentionally excludes raw access/refresh tokens so credentials
+ * never leak to UI layers, state dumps, or Compose logs.
+ */
 data class CommunityAuthState(
     val isSignedIn: Boolean = false,
     val userId: String? = null,
     val email: String? = null,
     val displayName: String? = null,
     val role: String = "user",
-    val accessToken: String? = null,
-    val refreshToken: String? = null,
 ) {
     val isModerator: Boolean get() = role == "moderator" || role == "admin"
 }
@@ -58,17 +63,30 @@ data class PublishRequest(
     val licenseName: String = "Creator License",
     val attributionText: String = "",
     val rightsAccepted: Boolean = false,
-)
+    val termsAccepted: Boolean = false,
+    val termsVersion: String = CURRENT_TERMS_VERSION,
+    val posterFile: File? = null,
+    val posterMimeType: String = "image/jpeg",
+) {
+    companion object {
+        const val CURRENT_TERMS_VERSION = "1.0"
+    }
+}
 
 /**
- * Optional community publishing, auth, R2 upload, reporting, blocking, and moderation repository.
- * Tokens are held strictly in memory (never logged or written to plaintext prefs).
- * When SUPABASE_URL / COMMUNITY_WORKER_URL are unconfigured, local block/report persistence
- * continues working cleanly without breaking offline use.
+ * Optional community publishing, auth, R2 upload (including video posters), reporting,
+ * blocking, and moderation repository.
+ *
+ * Security invariants:
+ * - Access & refresh tokens remain strictly private inside this repository.
+ * - Sessions are persisted via [SessionTokenStore] (Android Keystore AES-GCM in production).
+ * - Expired/401 tokens refresh automatically once via a single-flight [Mutex].
+ * - Sign-out executes cleanly via coroutines (no raw threads).
  */
 class CommunityRepository(
     private val httpClient: OkHttpClient,
     private val moderationDao: ModerationDao,
+    private val tokenStore: SessionTokenStore = InMemorySessionTokenStore(),
     private val workerBaseUrlOverride: String? = null,
     private val supabaseUrlOverride: String? = null,
     private val supabaseAnonKeyOverride: String? = null,
@@ -91,6 +109,12 @@ class CommunityRepository(
     val isUploadsEnabled: Boolean
         get() = isBackendConfigured && (uploadsEnabledOverride ?: BuildConfig.COMMUNITY_UPLOADS_ENABLED)
 
+    private val tokenMutex = Mutex()
+    @Volatile private var accessToken: String? = null
+    @Volatile private var refreshToken: String? = null
+    @Volatile private var expiresAtEpochMs: Long? = null
+    @Volatile private var sessionRestored = false
+
     private val _authState = MutableStateFlow(CommunityAuthState())
     val authState: StateFlow<CommunityAuthState> = _authState.asStateFlow()
 
@@ -112,6 +136,132 @@ class CommunityRepository(
         projectStorageLimitGb = 10.0,
         isEnabled = isUploadsEnabled,
     )
+
+    private fun persistSessionLocked() {
+        val token = accessToken ?: return
+        val state = _authState.value
+        tokenStore.save(
+            StoredCommunitySession(
+                accessToken = token,
+                refreshToken = refreshToken,
+                userId = state.userId,
+                email = state.email,
+                displayName = state.displayName,
+                role = state.role,
+                expiresAtEpochMs = expiresAtEpochMs,
+            ),
+        )
+    }
+
+    private fun clearSessionMemoryAndStore() {
+        accessToken = null
+        refreshToken = null
+        expiresAtEpochMs = null
+        tokenStore.clear()
+        _authState.value = CommunityAuthState()
+        _quotaState.value = defaultQuota()
+    }
+
+    /**
+     * Restores an encrypted persisted session once per app launch and refreshes it if expiring soon.
+     */
+    suspend fun restoreSession(): Boolean = withContext(Dispatchers.IO) {
+        if (!isBackendConfigured) return@withContext false
+        val loaded = tokenMutex.withLock {
+            if (sessionRestored) return@withContext _authState.value.isSignedIn
+            sessionRestored = true
+            tokenStore.load()
+        } ?: return@withContext false
+
+        accessToken = loaded.accessToken
+        refreshToken = loaded.refreshToken
+        expiresAtEpochMs = loaded.expiresAtEpochMs
+        _authState.value = CommunityAuthState(
+            isSignedIn = true,
+            userId = loaded.userId,
+            email = loaded.email,
+            displayName = loaded.displayName,
+            role = loaded.role,
+        )
+
+        val exp = expiresAtEpochMs
+        if (exp != null && System.currentTimeMillis() >= exp - EXPIRY_SKEW_MS) {
+            if (!refreshAccessToken()) {
+                return@withContext false
+            }
+        }
+        fetchCurrentProfile()
+        _authState.value.isSignedIn
+    }
+
+    /**
+     * Refreshes the Supabase access token using the stored refresh token with single-flight locking.
+     */
+    suspend fun refreshAccessToken(): Boolean = withContext(Dispatchers.IO) {
+        if (!isBackendConfigured) return@withContext false
+        tokenMutex.withLock {
+            val currentRefresh = refreshToken
+            if (currentRefresh.isNullOrBlank()) {
+                clearSessionMemoryAndStore()
+                return@withLock false
+            }
+            val payload = JSONObject()
+                .put("refresh_token", currentRefresh)
+                .toString()
+                .toRequestBody("application/json".toMediaType())
+            val req = Request.Builder()
+                .url("$supabaseUrl/auth/v1/token?grant_type=refresh_token")
+                .header("apikey", supabaseAnonKey)
+                .post(payload)
+                .build()
+
+            val refreshed = runCatching {
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        if (resp.code == 400 || resp.code == 401 || resp.code == 403) {
+                            clearSessionMemoryAndStore()
+                        }
+                        return@use false
+                    }
+                    val obj = JSONObject(resp.body?.string().orEmpty())
+                    val newAccess = obj.optString("access_token").takeIf { it.isNotBlank() }
+                        ?: return@use false
+                    val newRefresh = obj.optString("refresh_token").takeIf { it.isNotBlank() } ?: currentRefresh
+                    val expiresIn = obj.optLong("expires_in", 3600L).coerceAtLeast(60L)
+                    accessToken = newAccess
+                    refreshToken = newRefresh
+                    expiresAtEpochMs = System.currentTimeMillis() + expiresIn * 1000L
+                    persistSessionLocked()
+                    true
+                }
+            }.getOrDefault(false)
+            refreshed
+        }
+    }
+
+    private suspend fun ensureUsableAccessToken(): String? {
+        val current = accessToken
+        val exp = expiresAtEpochMs
+        if (current != null && (exp == null || System.currentTimeMillis() < exp - EXPIRY_SKEW_MS)) {
+            return current
+        }
+        if (!refreshToken.isNullOrBlank() && refreshAccessToken()) {
+            return accessToken
+        }
+        return accessToken
+    }
+
+    private suspend fun executeAuthenticated(
+        buildRequest: (token: String) -> Request,
+    ): Response? {
+        val token = ensureUsableAccessToken() ?: return null
+        val first = httpClient.newCall(buildRequest(token)).execute()
+        if (first.code != 401) return first
+        first.close()
+        if (!refreshAccessToken()) return null
+        val renewed = accessToken ?: return null
+        return httpClient.newCall(buildRequest(renewed)).execute()
+    }
 
     suspend fun refreshBackendStatus(): Result<UploadQuotaStatus> = withContext(Dispatchers.IO) {
         if (!isBackendConfigured) return@withContext Result.success(defaultQuota())
@@ -161,19 +311,26 @@ class CommunityRepository(
                         error(msg)
                     }
                     val obj = JSONObject(raw)
-                    val access = obj.optString("access_token")
-                    val refresh = obj.optString("refresh_token")
+                    val access = obj.optString("access_token").takeIf { it.isNotBlank() }
+                        ?: error("Missing access token in sign-in response.")
+                    val refresh = obj.optString("refresh_token").takeIf { it.isNotBlank() }
+                    val expiresIn = obj.optLong("expires_in", 3600L).coerceAtLeast(60L)
                     val user = obj.optJSONObject("user")
-                    val state = CommunityAuthState(
-                        isSignedIn = access.isNotBlank(),
-                        userId = user?.optString("id"),
-                        email = user?.optString("email") ?: cleanEmail,
-                        displayName = user?.optJSONObject("user_metadata")?.optString("display_name")
-                            ?.takeIf { it.isNotBlank() } ?: cleanEmail.substringBefore("@"),
-                        accessToken = access.takeIf { it.isNotBlank() },
-                        refreshToken = refresh.takeIf { it.isNotBlank() },
-                    )
-                    _authState.value = state
+
+                    tokenMutex.withLock {
+                        sessionRestored = true
+                        accessToken = access
+                        refreshToken = refresh
+                        expiresAtEpochMs = System.currentTimeMillis() + expiresIn * 1000L
+                        _authState.value = CommunityAuthState(
+                            isSignedIn = true,
+                            userId = user?.optString("id"),
+                            email = user?.optString("email") ?: cleanEmail,
+                            displayName = user?.optJSONObject("user_metadata")?.optString("display_name")
+                                ?.takeIf { it.isNotBlank() } ?: cleanEmail.substringBefore("@"),
+                        )
+                        persistSessionLocked()
+                    }
                     fetchCurrentProfile()
                     _authState.value
                 }
@@ -216,14 +373,20 @@ class CommunityRepository(
                 val access = obj.optString("access_token")
                 if (access.isNotBlank()) {
                     val user = obj.optJSONObject("user")
-                    _authState.value = CommunityAuthState(
-                        isSignedIn = true,
-                        userId = user?.optString("id"),
-                        email = cleanEmail,
-                        displayName = cleanName,
-                        accessToken = access,
-                        refreshToken = obj.optString("refresh_token").takeIf { it.isNotBlank() },
-                    )
+                    val expiresIn = obj.optLong("expires_in", 3600L).coerceAtLeast(60L)
+                    tokenMutex.withLock {
+                        sessionRestored = true
+                        accessToken = access
+                        refreshToken = obj.optString("refresh_token").takeIf { it.isNotBlank() }
+                        expiresAtEpochMs = System.currentTimeMillis() + expiresIn * 1000L
+                        _authState.value = CommunityAuthState(
+                            isSignedIn = true,
+                            userId = user?.optString("id"),
+                            email = cleanEmail,
+                            displayName = cleanName,
+                        )
+                        persistSessionLocked()
+                    }
                     fetchCurrentProfile()
                     "Account created and signed in."
                 } else {
@@ -234,21 +397,25 @@ class CommunityRepository(
     }
 
     suspend fun fetchCurrentProfile() = withContext(Dispatchers.IO) {
-        val token = _authState.value.accessToken ?: return@withContext
-        val req = Request.Builder()
-            .url("$workerBaseUrl/api/me")
-            .header("Authorization", "Bearer $token")
-            .get()
-            .build()
+        if (accessToken == null && refreshToken == null) return@withContext
         runCatching {
-            httpClient.newCall(req).execute().use { resp ->
+            executeAuthenticated { token ->
+                Request.Builder()
+                    .url("$workerBaseUrl/api/me")
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+            }?.use { resp ->
                 if (!resp.isSuccessful) return@use
                 val obj = JSONObject(resp.body?.string().orEmpty())
-                _authState.value = _authState.value.copy(
-                    userId = obj.optString("id").ifBlank { _authState.value.userId },
-                    displayName = obj.optString("displayName").ifBlank { _authState.value.displayName },
-                    role = obj.optString("role", "user"),
-                )
+                tokenMutex.withLock {
+                    _authState.value = _authState.value.copy(
+                        userId = obj.optString("id").ifBlank { _authState.value.userId },
+                        displayName = obj.optString("displayName").ifBlank { _authState.value.displayName },
+                        role = obj.optString("role", "user"),
+                    )
+                    persistSessionLocked()
+                }
                 _quotaState.value = _quotaState.value.copy(
                     uploadsUsedToday = obj.optInt("uploadsUsedToday", _quotaState.value.uploadsUsedToday),
                     dailyUploadLimit = obj.optInt("dailyUploadLimit", _quotaState.value.dailyUploadLimit),
@@ -257,22 +424,25 @@ class CommunityRepository(
         }
     }
 
-    fun signOut() {
-        val token = _authState.value.accessToken
-        _authState.value = CommunityAuthState()
-        _quotaState.value = defaultQuota()
-        if (!token.isNullOrBlank() && isBackendConfigured) {
-            Thread {
-                runCatching {
-                    val req = Request.Builder()
-                        .url("$supabaseUrl/auth/v1/logout")
-                        .header("apikey", supabaseAnonKey)
-                        .header("Authorization", "Bearer $token")
-                        .post("{}".toRequestBody("application/json".toMediaType()))
-                        .build()
-                    httpClient.newCall(req).execute().close()
-                }
-            }.start()
+    /**
+     * Clears local encrypted session immediately and revokes the remote session using coroutines.
+     */
+    suspend fun signOut() = withContext(Dispatchers.IO) {
+        val tokenToRevoke = tokenMutex.withLock {
+            val prev = accessToken
+            clearSessionMemoryAndStore()
+            prev
+        }
+        if (!tokenToRevoke.isNullOrBlank() && isBackendConfigured) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("$supabaseUrl/auth/v1/logout")
+                    .header("apikey", supabaseAnonKey)
+                    .header("Authorization", "Bearer $tokenToRevoke")
+                    .post("{}".toRequestBody("application/json".toMediaType()))
+                    .build()
+                httpClient.newCall(req).execute().close()
+            }
         }
     }
 
@@ -285,16 +455,17 @@ class CommunityRepository(
     private suspend fun fetchPosts(url: String, requireAuth: Boolean): Result<List<CommunityPost>> =
         withContext(Dispatchers.IO) {
             if (!isBackendConfigured) return@withContext Result.success(emptyList())
-            val token = _authState.value.accessToken
-            if (requireAuth && token.isNullOrBlank()) {
-                return@withContext Result.failure(IllegalStateException("Sign in required."))
-            }
-            val builder = Request.Builder().url(url).get()
-            if (!token.isNullOrBlank()) builder.header("Authorization", "Bearer $token")
             runCatching {
-                httpClient.newCall(builder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                    val arr = JSONArray(resp.body?.string().orEmpty())
+                val resp = if (requireAuth) {
+                    executeAuthenticated { token ->
+                        Request.Builder().url(url).header("Authorization", "Bearer $token").get().build()
+                    } ?: error("Sign in required.")
+                } else {
+                    httpClient.newCall(Request.Builder().url(url).get().build()).execute()
+                }
+                resp.use {
+                    if (!it.isSuccessful) error("HTTP ${it.code}")
+                    val arr = JSONArray(it.body?.string().orEmpty())
                     (0 until arr.length()).mapNotNull { i ->
                         arr.optJSONObject(i)?.toCommunityPost()
                     }
@@ -303,10 +474,11 @@ class CommunityRepository(
         }
 
     /**
-     * Complete 3-step R2 publish flow:
-     * 1) POST /api/upload-sessions (validates auth, MIME, size, daily quota, 8 GB cap)
-     * 2) PUT  /api/uploads/:sessionId (streams raw bytes with progress callback)
-     * 3) POST /api/upload-sessions/:sessionId/finalize (R2 head verify + DB metadata + rights row)
+     * Complete R2 publish flow (with optional video poster upload & server-side terms acceptance):
+     * 1) POST /api/upload-sessions
+     * 2) PUT  /api/uploads/:sessionId (streams raw bytes)
+     * 2b) PUT /api/uploads/:sessionId/poster (streams video poster JPEG/PNG/WebP when provided)
+     * 3) POST /api/upload-sessions/:sessionId/finalize (idempotent R2 head verify + DB metadata + terms)
      */
     suspend fun publishWallpaperWithProgress(
         request: PublishRequest,
@@ -317,8 +489,12 @@ class CommunityRepository(
                 IllegalStateException("Community uploads are paused until the free Supabase + Cloudflare Worker backend is configured."),
             )
         }
-        val token = _authState.value.accessToken
-            ?: return@withContext Result.failure(IllegalStateException("Sign in is required to publish publicly."))
+        if (accessToken == null && refreshToken == null) {
+            return@withContext Result.failure(IllegalStateException("Sign in is required to publish publicly."))
+        }
+        if (!request.termsAccepted) {
+            return@withContext Result.failure(IllegalArgumentException("You must accept the Terms of Use before publishing."))
+        }
         if (!request.rightsAccepted) {
             return@withContext Result.failure(IllegalArgumentException("You must confirm you own the rights to publish this media."))
         }
@@ -326,67 +502,87 @@ class CommunityRepository(
             return@withContext Result.failure(IllegalArgumentException("Selected file does not exist locally."))
         }
 
+        val validPoster = request.posterFile?.takeIf {
+            request.mimeType.startsWith("video/", ignoreCase = true) && it.exists() && it.length() > 0L
+        }
+
         try {
             onProgress(5)
             // Step 1: Create session
-            val sessionPayload = JSONObject()
+            val sessionJsonObj = JSONObject()
                 .put("title", request.title.trim())
                 .put("mime_type", request.mimeType.lowercase())
                 .put("size_bytes", request.file.length())
                 .put("category_id", request.categoryId)
-                .toString()
-                .toRequestBody("application/json".toMediaType())
-            val sessionReq = Request.Builder()
-                .url("$workerBaseUrl/api/upload-sessions")
-                .header("Authorization", "Bearer $token")
-                .post(sessionPayload)
-                .build()
-            val sessionJson = httpClient.newCall(sessionReq).execute().use { resp ->
+                .put("terms_accepted", true)
+                .put("terms_version", request.termsVersion)
+            if (validPoster != null) {
+                sessionJsonObj
+                    .put("poster_mime", request.posterMimeType.lowercase())
+                    .put("poster_size_bytes", validPoster.length())
+            }
+            val sessionPayload = sessionJsonObj.toString().toRequestBody("application/json".toMediaType())
+
+            val sessionJson = (executeAuthenticated { token ->
+                Request.Builder()
+                    .url("$workerBaseUrl/api/upload-sessions")
+                    .header("Authorization", "Bearer $token")
+                    .post(sessionPayload)
+                    .build()
+            } ?: error("Sign in required.")).use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     error(extractError(raw, "Upload session denied (HTTP ${resp.code})."))
                 }
                 JSONObject(raw)
             }
+
             val sessionId = sessionJson.optString("sessionId").takeIf { it.isNotBlank() }
                 ?: error("Backend returned an invalid upload session.")
             val uploadUrl = sessionJson.optString("uploadUrl").takeIf { it.isNotBlank() }
                 ?: "$workerBaseUrl/api/uploads/$sessionId"
+            val posterUploadUrl = sessionJson.optString("posterUploadUrl").takeIf { it.isNotBlank() }
 
             onProgress(15)
-            // Step 2: Stream binary bytes to R2 via Worker PUT endpoint
+            // Step 2: Stream main binary bytes to R2
             val fileLength = request.file.length().coerceAtLeast(1L)
-            val streamingBody = object : RequestBody() {
-                override fun contentType() = request.mimeType.lowercase().toMediaType()
-                override fun contentLength() = fileLength
-                override fun writeTo(sink: BufferedSink) {
-                    var sent = 0L
-                    request.file.source().use { source ->
-                        val buffer = okio.Buffer()
-                        var read: Long
-                        while (source.read(buffer, 16 * 1024L).also { read = it } != -1L) {
-                            sink.write(buffer, read)
-                            sent += read
-                            val pct = 15 + ((sent * 70L) / fileLength).toInt().coerceIn(0, 70)
-                            onProgress(pct)
-                        }
-                    }
-                }
+            val streamingBody = streamingFileBody(request.file, request.mimeType.lowercase()) { sent ->
+                val pct = 15 + ((sent * (if (validPoster != null) 58L else 70L)) / fileLength).toInt().coerceIn(0, 70)
+                onProgress(pct)
             }
-            val putReq = Request.Builder()
-                .url(uploadUrl)
-                .header("Authorization", "Bearer $token")
-                .put(streamingBody)
-                .build()
-            httpClient.newCall(putReq).execute().use { resp ->
+            (executeAuthenticated { token ->
+                Request.Builder()
+                    .url(uploadUrl)
+                    .header("Authorization", "Bearer $token")
+                    .put(streamingBody)
+                    .build()
+            } ?: error("Sign in required.")).use { resp ->
                 if (!resp.isSuccessful) {
                     val raw = resp.body?.string().orEmpty()
                     error(extractError(raw, "Binary upload failed (HTTP ${resp.code})."))
                 }
             }
 
+            // Step 2b: Stream video poster when issued by backend
+            if (validPoster != null && posterUploadUrl != null) {
+                onProgress(76)
+                val posterBody = streamingFileBody(validPoster, request.posterMimeType.lowercase()) { _ -> }
+                (executeAuthenticated { token ->
+                    Request.Builder()
+                        .url(posterUploadUrl)
+                        .header("Authorization", "Bearer $token")
+                        .put(posterBody)
+                        .build()
+                } ?: error("Sign in required.")).use { resp ->
+                    if (!resp.isSuccessful) {
+                        val raw = resp.body?.string().orEmpty()
+                        error(extractError(raw, "Video poster upload failed (HTTP ${resp.code})."))
+                    }
+                }
+            }
+
             onProgress(90)
-            // Step 3: Finalize upload (metadata + rights declaration -> PENDING_REVIEW)
+            // Step 3: Finalize upload (metadata + rights + server-side terms record -> PENDING_REVIEW)
             val finalizePayload = JSONObject()
                 .put("title", request.title.trim())
                 .put("description", request.description.trim())
@@ -398,14 +594,18 @@ class CommunityRepository(
                 .put("license_name", request.licenseName)
                 .put("attribution_text", request.attributionText)
                 .put("rights_accepted", true)
+                .put("terms_accepted", true)
+                .put("terms_version", request.termsVersion)
                 .toString()
                 .toRequestBody("application/json".toMediaType())
-            val finalizeReq = Request.Builder()
-                .url("$workerBaseUrl/api/upload-sessions/$sessionId/finalize")
-                .header("Authorization", "Bearer $token")
-                .post(finalizePayload)
-                .build()
-            val postId = httpClient.newCall(finalizeReq).execute().use { resp ->
+
+            val postId = (executeAuthenticated { token ->
+                Request.Builder()
+                    .url("$workerBaseUrl/api/upload-sessions/$sessionId/finalize")
+                    .header("Authorization", "Bearer $token")
+                    .post(finalizePayload)
+                    .build()
+            } ?: error("Sign in required.")).use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     error(extractError(raw, "Upload finalization failed (HTTP ${resp.code})."))
@@ -422,33 +622,60 @@ class CommunityRepository(
         }
     }
 
+    private fun streamingFileBody(
+        file: File,
+        mimeType: String,
+        onBytesSent: (Long) -> Unit,
+    ): RequestBody = object : RequestBody() {
+        override fun contentType() = mimeType.toMediaType()
+        override fun contentLength() = file.length()
+        override fun writeTo(sink: BufferedSink) {
+            var sent = 0L
+            file.source().use { source ->
+                val buffer = okio.Buffer()
+                var read: Long
+                while (source.read(buffer, 16 * 1024L).also { read = it } != -1L) {
+                    sink.write(buffer, read)
+                    sent += read
+                    onBytesSent(sent)
+                }
+            }
+        }
+    }
+
     suspend fun deleteOwnPost(postId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val token = _authState.value.accessToken
-            ?: return@withContext Result.failure(IllegalStateException("Sign in required."))
-        val req = Request.Builder()
-            .url("$workerBaseUrl/api/community/wallpapers/$postId")
-            .header("Authorization", "Bearer $token")
-            .delete()
-            .build()
+        if (accessToken == null && refreshToken == null) {
+            return@withContext Result.failure(IllegalStateException("Sign in required."))
+        }
         runCatching {
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("Delete failed (HTTP ${resp.code}).")
+            val resp = executeAuthenticated { token ->
+                Request.Builder()
+                    .url("$workerBaseUrl/api/community/wallpapers/$postId")
+                    .header("Authorization", "Bearer $token")
+                    .delete()
+                    .build()
+            } ?: error("Sign in required.")
+            resp.use {
+                if (!it.isSuccessful) error("Delete failed (HTTP ${it.code}).")
             }
         }
     }
 
     suspend fun toggleLike(postId: String): Result<Boolean> = withContext(Dispatchers.IO) {
-        val token = _authState.value.accessToken
-            ?: return@withContext Result.failure(IllegalStateException("Sign in required to like posts."))
-        val req = Request.Builder()
-            .url("$workerBaseUrl/api/community/wallpapers/$postId/like")
-            .header("Authorization", "Bearer $token")
-            .post("{}".toRequestBody("application/json".toMediaType()))
-            .build()
+        if (accessToken == null && refreshToken == null) {
+            return@withContext Result.failure(IllegalStateException("Sign in required to like posts."))
+        }
         runCatching {
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("Like failed (HTTP ${resp.code}).")
-                JSONObject(resp.body?.string().orEmpty()).optBoolean("liked", false)
+            val resp = executeAuthenticated { token ->
+                Request.Builder()
+                    .url("$workerBaseUrl/api/community/wallpapers/$postId/like")
+                    .header("Authorization", "Bearer $token")
+                    .post("{}".toRequestBody("application/json".toMediaType()))
+                    .build()
+            } ?: error("Sign in required.")
+            resp.use {
+                if (!it.isSuccessful) error("Like failed (HTTP ${it.code}).")
+                JSONObject(it.body?.string().orEmpty()).optBoolean("liked", false)
             }
         }
     }
@@ -458,23 +685,26 @@ class CommunityRepository(
         action: String,
         reason: String,
     ): Result<String> = withContext(Dispatchers.IO) {
-        val token = _authState.value.accessToken
-            ?: return@withContext Result.failure(IllegalStateException("Moderator sign in required."))
+        if (accessToken == null && refreshToken == null) {
+            return@withContext Result.failure(IllegalStateException("Moderator sign in required."))
+        }
         val payload = JSONObject()
             .put("target_id", targetId)
             .put("action", action.uppercase())
             .put("reason", reason.trim())
             .toString()
             .toRequestBody("application/json".toMediaType())
-        val req = Request.Builder()
-            .url("$workerBaseUrl/api/moderation/actions")
-            .header("Authorization", "Bearer $token")
-            .post(payload)
-            .build()
         runCatching {
-            httpClient.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) error(extractError(raw, "Moderation action failed (HTTP ${resp.code})."))
+            val resp = executeAuthenticated { token ->
+                Request.Builder()
+                    .url("$workerBaseUrl/api/moderation/actions")
+                    .header("Authorization", "Bearer $token")
+                    .post(payload)
+                    .build()
+            } ?: error("Moderator sign in required.")
+            resp.use {
+                val raw = it.body?.string().orEmpty()
+                if (!it.isSuccessful) error(extractError(raw, "Moderation action failed (HTTP ${it.code})."))
                 JSONObject(raw).optString("newStatus", action)
             }
         }
@@ -486,8 +716,7 @@ class CommunityRepository(
         reason: String,
         details: String,
     ): ReportEntry {
-        val token = _authState.value.accessToken
-        val remoteSynced = if (isBackendConfigured && !token.isNullOrBlank()) {
+        val remoteSynced = if (isBackendConfigured && (accessToken != null || refreshToken != null)) {
             withContext(Dispatchers.IO) {
                 runCatching {
                     val payload = JSONObject()
@@ -497,12 +726,13 @@ class CommunityRepository(
                         .put("details", details.trim())
                         .toString()
                         .toRequestBody("application/json".toMediaType())
-                    val req = Request.Builder()
-                        .url("$workerBaseUrl/api/reports")
-                        .header("Authorization", "Bearer $token")
-                        .post(payload)
-                        .build()
-                    httpClient.newCall(req).execute().use { it.isSuccessful }
+                    executeAuthenticated { token ->
+                        Request.Builder()
+                            .url("$workerBaseUrl/api/reports")
+                            .header("Authorization", "Bearer $token")
+                            .post(payload)
+                            .build()
+                    }?.use { it.isSuccessful } ?: false
                 }.getOrDefault(false)
             }
         } else {
@@ -524,18 +754,18 @@ class CommunityRepository(
 
     suspend fun blockUser(userId: String, displayName: String) {
         moderationDao.blockUser(BlockedUserEntity(userId, displayName, System.currentTimeMillis()))
-        val token = _authState.value.accessToken
-        if (isBackendConfigured && !token.isNullOrBlank()) {
+        if (isBackendConfigured && (accessToken != null || refreshToken != null)) {
             withContext(Dispatchers.IO) {
                 runCatching {
                     val payload = JSONObject().put("blocked_id", userId)
                         .toString().toRequestBody("application/json".toMediaType())
-                    val req = Request.Builder()
-                        .url("$workerBaseUrl/api/blocks")
-                        .header("Authorization", "Bearer $token")
-                        .post(payload)
-                        .build()
-                    httpClient.newCall(req).execute().close()
+                    executeAuthenticated { token ->
+                        Request.Builder()
+                            .url("$workerBaseUrl/api/blocks")
+                            .header("Authorization", "Bearer $token")
+                            .post(payload)
+                            .build()
+                    }?.close()
                 }
             }
         }
@@ -543,16 +773,16 @@ class CommunityRepository(
 
     suspend fun unblockUser(userId: String) {
         moderationDao.unblockUser(userId)
-        val token = _authState.value.accessToken
-        if (isBackendConfigured && !token.isNullOrBlank()) {
+        if (isBackendConfigured && (accessToken != null || refreshToken != null)) {
             withContext(Dispatchers.IO) {
                 runCatching {
-                    val req = Request.Builder()
-                        .url("$workerBaseUrl/api/blocks/$userId")
-                        .header("Authorization", "Bearer $token")
-                        .delete()
-                        .build()
-                    httpClient.newCall(req).execute().close()
+                    executeAuthenticated { token ->
+                        Request.Builder()
+                            .url("$workerBaseUrl/api/blocks/$userId")
+                            .header("Authorization", "Bearer $token")
+                            .delete()
+                            .build()
+                    }?.close()
                 }
             }
         }
@@ -606,5 +836,9 @@ class CommunityRepository(
             if (parsed != null) return parsed
         }
         return null
+    }
+
+    private companion object {
+        const val EXPIRY_SKEW_MS = 60_000L
     }
 }

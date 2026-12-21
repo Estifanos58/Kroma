@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.net.Uri
@@ -356,24 +357,304 @@ class WallpaperApplyManager(private val context: Context) {
                 maxDimension = maxDimension,
             )
 
-            return if (cropped.width != outW || cropped.height != outH) {
+            val fitted = if (cropped.width != outW || cropped.height != outH) {
                 try {
                     val scaled = Bitmap.createScaledBitmap(cropped, outW, outH, true)
                     if (scaled !== cropped && cropped !== decoded) cropped.recycle()
-                    Result.success(scaled)
+                    scaled
                 } catch (e: Throwable) {
                     if (cropped !== decoded) cropped.recycle()
-                    Result.failure(IllegalStateException("Scaling failed: ${e.message}", e))
+                    return Result.failure(IllegalStateException("Scaling failed: ${e.message}", e))
                 }
             } else {
-                Result.success(cropped)
+                cropped
+            }
+
+            if (!safeSpec.hasReadabilityEffects) {
+                return Result.success(fitted)
+            }
+            return try {
+                val styled = applyReadabilityEffects(
+                    source = fitted,
+                    dimAmount = safeSpec.dimAmount,
+                    blurAmount = safeSpec.blurAmount,
+                )
+                if (styled !== fitted && fitted !== decoded) fitted.recycle()
+                Result.success(styled)
+            } catch (e: Throwable) {
+                if (fitted !== decoded) fitted.recycle()
+                Result.failure(IllegalStateException("Readability effect rendering failed: ${e.message}", e))
             }
         }
 
         /**
-         * Normalizes an image file in-place ONLY when its EXIF orientation requires rotation/flip
-         * so that every downstream viewer (Coil, preview, editor, live wallpaper, WallpaperManager)
-         * reads identical upright pixels and dimensions. Returns upright (width, height).
+         * Applies soft blur (3-pass separable box blur on a proportional working buffer) and a
+         * pure-black dimming scrim matching [WallpaperCropSpec] preview parameters.
+         * API 24-safe, RenderScript-free, and zero-allocation when both values are ~0.
+         */
+        fun applyReadabilityEffects(
+            source: Bitmap,
+            dimAmount: Float,
+            blurAmount: Float,
+        ): Bitmap {
+            val safeDim = dimAmount.coerceIn(0f, WallpaperCropMath.MAX_DIM_AMOUNT)
+            val safeBlur = blurAmount.coerceIn(0f, 1f)
+            if (safeDim <= 0.005f && safeBlur <= 0.005f) return source
+
+            val blurred = if (safeBlur > 0.005f) {
+                applySoftBlur(source, safeBlur)
+            } else {
+                source.copy(Bitmap.Config.ARGB_8888, true)
+            }
+
+            if (safeDim > 0.005f) {
+                val target = if (blurred.isMutable) blurred else blurred.copy(Bitmap.Config.ARGB_8888, true).also {
+                    if (blurred !== source) blurred.recycle()
+                }
+                val w = target.width
+                val h = target.height
+                val pixels = IntArray(w * h)
+                target.getPixels(pixels, 0, w, 0, 0, w, h)
+                val keepFactor = (1f - safeDim).coerceIn(0f, 1f)
+                for (i in pixels.indices) {
+                    val c = pixels[i]
+                    val a = (c ushr 24) and 0xFF
+                    val r = (((c ushr 16) and 0xFF) * keepFactor).toInt().coerceIn(0, 255)
+                    val g = (((c ushr 8) and 0xFF) * keepFactor).toInt().coerceIn(0, 255)
+                    val b = ((c and 0xFF) * keepFactor).toInt().coerceIn(0, 255)
+                    pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                }
+                target.setPixels(pixels, 0, w, 0, 0, w, h)
+                return target
+            }
+            return blurred
+        }
+
+        /**
+         * Fast 3-pass separable box blur that approximates a smooth Gaussian blur while keeping
+         * memory and CPU modest on high-resolution phone bitmaps.
+         */
+        fun applySoftBlur(source: Bitmap, blurAmount: Float): Bitmap {
+            val clamped = blurAmount.coerceIn(0f, 1f)
+            if (clamped <= 0.005f) return source
+
+            val srcW = source.width.coerceAtLeast(1)
+            val srcH = source.height.coerceAtLeast(1)
+            // Scale down proportionally for smooth Gaussian-like blur & rapid execution
+            val longest = max(srcW, srcH)
+            val targetWorkLongest = (longest * (0.42f - clamped * 0.24f)).toInt().coerceIn(96, 512)
+            val workScale = (targetWorkLongest.toFloat() / longest.toFloat()).coerceAtMost(1f)
+            val w = (srcW * workScale).toInt().coerceAtLeast(2)
+            val h = (srcH * workScale).toInt().coerceAtLeast(2)
+
+            val small = if (w != srcW || h != srcH) {
+                Bitmap.createScaledBitmap(source, w, h, true)
+            } else {
+                source.copy(Bitmap.Config.ARGB_8888, true)
+            }
+
+            val radius = WallpaperCropMath.computeBitmapBlurRadius(w, h, clamped).coerceIn(1, 18)
+            val pixels = IntArray(w * h)
+            val scratch = IntArray(w * h)
+            small.getPixels(pixels, 0, w, 0, 0, w, h)
+
+            repeat(3) {
+                boxBlurHorizontal(pixels, scratch, w, h, radius)
+                boxBlurVertical(scratch, pixels, w, h, radius)
+            }
+
+            val mutableSmall = if (small.isMutable) small else small.copy(Bitmap.Config.ARGB_8888, true).also { small.recycle() }
+            mutableSmall.setPixels(pixels, 0, w, 0, 0, w, h)
+
+            return if (mutableSmall.width != srcW || mutableSmall.height != srcH) {
+                val restored = Bitmap.createScaledBitmap(mutableSmall, srcW, srcH, true)
+                mutableSmall.recycle()
+                restored
+            } else {
+                mutableSmall
+            }
+        }
+
+        private fun boxBlurHorizontal(src: IntArray, dst: IntArray, w: Int, h: Int, radius: Int) {
+            val window = radius * 2 + 1
+            for (y in 0 until h) {
+                val rowStart = y * w
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                for (i in -radius..radius) {
+                    val c = src[rowStart + i.coerceIn(0, w - 1)]
+                    sumR += (c ushr 16) and 0xFF
+                    sumG += (c ushr 8) and 0xFF
+                    sumB += c and 0xFF
+                }
+                for (x in 0 until w) {
+                    dst[rowStart + x] = (0xFF shl 24) or ((sumR / window) shl 16) or ((sumG / window) shl 8) or (sumB / window)
+                    val outPx = src[rowStart + (x - radius).coerceIn(0, w - 1)]
+                    val inPx = src[rowStart + (x + radius + 1).coerceIn(0, w - 1)]
+                    sumR += ((inPx ushr 16) and 0xFF) - ((outPx ushr 16) and 0xFF)
+                    sumG += ((inPx ushr 8) and 0xFF) - ((outPx ushr 8) and 0xFF)
+                    sumB += (inPx and 0xFF) - (outPx and 0xFF)
+                }
+            }
+        }
+
+        private fun boxBlurVertical(src: IntArray, dst: IntArray, w: Int, h: Int, radius: Int) {
+            val window = radius * 2 + 1
+            for (x in 0 until w) {
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                for (i in -radius..radius) {
+                    val c = src[i.coerceIn(0, h - 1) * w + x]
+                    sumR += (c ushr 16) and 0xFF
+                    sumG += (c ushr 8) and 0xFF
+                    sumB += c and 0xFF
+                }
+                for (y in 0 until h) {
+                    dst[y * w + x] = (0xFF shl 24) or ((sumR / window) shl 16) or ((sumG / window) shl 8) or (sumB / window)
+                    val outPx = src[(y - radius).coerceIn(0, h - 1) * w + x]
+                    val inPx = src[(y + radius + 1).coerceIn(0, h - 1) * w + x]
+                    sumR += ((inPx ushr 16) and 0xFF) - ((outPx ushr 16) and 0xFF)
+                    sumG += ((inPx ushr 8) and 0xFF) - ((outPx ushr 8) and 0xFF)
+                    sumB += (inPx and 0xFF) - (outPx and 0xFF)
+                }
+            }
+        }
+
+        /**
+         * Returns the sibling path used to keep the untouched original file when an upright
+         * EXIF-normalized derivative is generated for display/cropping.
+         */
+        fun originalSiblingFileFor(managedFile: File): File {
+            val parent = managedFile.parentFile
+            val ext = managedFile.extension.takeIf { it.isNotBlank() }?.let { ".$it" }.orEmpty()
+            return File(parent, "${managedFile.nameWithoutExtension}_orig$ext")
+        }
+
+        /**
+         * Deletes a managed file plus any untouched `_orig` sibling kept beside it.
+         */
+        fun deleteManagedFileAndOriginal(path: String?) {
+            if (path.isNullOrBlank()) return
+            val managed = File(path)
+            val orig = originalSiblingFileFor(managed)
+            runCatching { managed.delete() }
+            runCatching { if (orig.exists()) orig.delete() }
+        }
+
+        /**
+         * Writes an upright, EXIF-normalized copy of [sourceFile] to [destFile] ONLY when EXIF
+         * orientation requires rotation/flip, leaving [sourceFile] completely untouched.
+         *
+         * Returns:
+         * - [Pair] of upright `(width, height)` on success.
+         * - If orientation is already NORMAL/UNDEFINED, [destFile] is NOT created and no pixels
+         *   are recompressed; callers should continue using [sourceFile] directly.
+         */
+        fun createNormalizedOrientationCopy(
+            sourceFile: File,
+            destFile: File,
+            mimeType: String,
+        ): Result<Pair<Int, Int>> = runCatching {
+            val orientation = runCatching {
+                ExifInterface(sourceFile).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+            if (orientation == ExifInterface.ORIENTATION_NORMAL ||
+                orientation == ExifInterface.ORIENTATION_UNDEFINED
+            ) {
+                return@runCatching readImageSizeWithExif(sourceFile)
+                    ?: error("Unable to read image dimensions.")
+            }
+
+            // Preserve native resolution safely up to MAX_HIGH_RES_CAP; sourceFile remains untouched.
+            val decoded = decodeBoundedBitmapWithExifResult(sourceFile, maxDimension = WallpaperCropMath.MAX_HIGH_RES_CAP)
+                .getOrThrow()
+            val format = when {
+                mimeType.contains("png") -> Bitmap.CompressFormat.PNG
+                mimeType.contains("webp") -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Bitmap.CompressFormat.WEBP_LOSSLESS
+                } else {
+                    @Suppress("DEPRECATION")
+                    Bitmap.CompressFormat.WEBP
+                }
+                else -> Bitmap.CompressFormat.JPEG
+            }
+            val quality = if (format == Bitmap.CompressFormat.JPEG) 98 else 100
+            destFile.parentFile?.mkdirs()
+            val temp = File(destFile.parentFile, "${destFile.name}.normtmp")
+            try {
+                FileOutputStream(temp).use { out ->
+                    if (!decoded.compress(format, quality, out)) {
+                        error("Failed to encode EXIF-normalized image.")
+                    }
+                }
+                if (format == Bitmap.CompressFormat.JPEG) {
+                    runCatching {
+                        val exif = ExifInterface(temp)
+                        exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+                        exif.saveAttributes()
+                    }
+                }
+                if (destFile.exists()) destFile.delete()
+                if (!temp.renameTo(destFile)) {
+                    temp.copyTo(destFile, overwrite = true)
+                    temp.delete()
+                }
+                decoded.width to decoded.height
+            } catch (e: Throwable) {
+                temp.delete()
+                throw e
+            } finally {
+                decoded.recycle()
+            }
+        }
+
+        /**
+         * Preserves the untouched original at [originalSiblingFileFor] when EXIF rotation is needed,
+         * writing the upright derivative to [workingFile]. When no rotation is needed, [workingFile]
+         * stays byte-for-byte untouched with zero recompression.
+         */
+        fun ensureUprightKeepingOriginal(workingFile: File, mimeType: String): Result<Pair<Int, Int>> = runCatching {
+            val orientation = runCatching {
+                ExifInterface(workingFile).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+            if (orientation == ExifInterface.ORIENTATION_NORMAL ||
+                orientation == ExifInterface.ORIENTATION_UNDEFINED
+            ) {
+                return@runCatching readImageSizeWithExif(workingFile)
+                    ?: error("Unable to read image dimensions.")
+            }
+
+            val origFile = originalSiblingFileFor(workingFile)
+            workingFile.copyTo(origFile, overwrite = true)
+            val uprightTemp = File(workingFile.parentFile, "${workingFile.name}.upright")
+            val normRes = createNormalizedOrientationCopy(origFile, uprightTemp, mimeType)
+            if (normRes.isFailure) {
+                uprightTemp.delete()
+                origFile.delete()
+                throw normRes.exceptionOrNull()!!
+            }
+            if (uprightTemp.exists()) {
+                if (workingFile.exists()) workingFile.delete()
+                if (!uprightTemp.renameTo(workingFile)) {
+                    uprightTemp.copyTo(workingFile, overwrite = true)
+                    uprightTemp.delete()
+                }
+            }
+            normRes.getOrThrow()
+        }
+
+        /**
+         * Normalizes an image file in-place (legacy helper retained for callers/tests using temp files).
          */
         fun normalizeImageOrientationInPlace(file: File, mimeType: String): Result<Pair<Int, Int>> = runCatching {
             val orientation = runCatching {
@@ -390,44 +671,20 @@ class WallpaperApplyManager(private val context: Context) {
                     ?: error("Unable to read image dimensions.")
             }
 
-            val decoded = decodeBoundedBitmapWithExifResult(file, maxDimension = WallpaperCropMath.MAX_HIGH_RES_CAP)
-                .getOrThrow()
-            val format = when {
-                mimeType.contains("png") -> Bitmap.CompressFormat.PNG
-                mimeType.contains("webp") -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    Bitmap.CompressFormat.WEBP_LOSSY
-                } else {
-                    @Suppress("DEPRECATION")
-                    Bitmap.CompressFormat.WEBP
-                }
-                else -> Bitmap.CompressFormat.JPEG
-            }
-            val quality = if (format == Bitmap.CompressFormat.PNG) 100 else 95
             val temp = File(file.parentFile, "${file.name}.norm")
-            try {
-                FileOutputStream(temp).use { out ->
-                    if (!decoded.compress(format, quality, out)) {
-                        error("Failed to compress EXIF-normalized image.")
-                    }
-                }
-                if (format == Bitmap.CompressFormat.JPEG) {
-                    runCatching {
-                        val exif = ExifInterface(temp)
-                        exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
-                        exif.saveAttributes()
-                    }
-                }
+            val res = createNormalizedOrientationCopy(file, temp, mimeType)
+            if (res.isFailure) {
+                temp.delete()
+                throw res.exceptionOrNull()!!
+            }
+            if (temp.exists()) {
+                if (file.exists()) file.delete()
                 if (!temp.renameTo(file)) {
                     temp.copyTo(file, overwrite = true)
                     temp.delete()
                 }
-                decoded.width to decoded.height
-            } catch (e: Throwable) {
-                temp.delete()
-                throw e
-            } finally {
-                decoded.recycle()
             }
+            res.getOrThrow()
         }
 
         fun readImageSizeWithExif(file: File): Pair<Int, Int>? {

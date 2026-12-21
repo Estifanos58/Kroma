@@ -22,4 +22,9 @@
     <string name="widget_action_open">Open</string>
     <string name="widget_empty_title">Kroma</string>
     <string name="widget_empty_subtitle">Tap to open library or import a wallpaper</string>
+    <string name="qs_tile_rotate_label">Rotate Wallpaper</string>
+    <string name="qs_tile_rotate_ready">Tap to switch</string>
+    <string name="qs_tile_rotate_switching">Switching…</string>
+    <string name="qs_tile_rotate_empty">No local wallpapers</string>
+    <string name="qs_tile_rotate_error">Could not rotate</string>
 </resources>

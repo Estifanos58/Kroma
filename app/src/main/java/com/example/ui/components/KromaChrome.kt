@@ -64,10 +64,15 @@ data class FloatingNavItem(
 @Composable
 fun KromaAmbientBackdrop(
     modifier: Modifier = Modifier,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
     content: @Composable () -> Unit,
 ) {
     val bg = MaterialTheme.colorScheme.background
-    val mint = MaterialTheme.colorScheme.primary
+    val primaryGlow by animateColorAsState(
+        targetValue = accentColor,
+        animationSpec = tween(durationMillis = 480),
+        label = "ambient_primary_glow",
+    )
     val violet = MaterialTheme.colorScheme.secondary
     Box(
         modifier = modifier
@@ -76,11 +81,11 @@ fun KromaAmbientBackdrop(
             .drawBehind {
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(mint.copy(alpha = 0.11f), Color.Transparent),
+                        colors = listOf(primaryGlow.copy(alpha = 0.14f), Color.Transparent),
                         center = Offset(size.width * 0.15f, size.height * 0.04f),
-                        radius = size.width * 0.85f,
+                        radius = size.width * 0.90f,
                     ),
-                    radius = size.width * 0.85f,
+                    radius = size.width * 0.90f,
                     center = Offset(size.width * 0.15f, size.height * 0.04f),
                 )
                 drawCircle(

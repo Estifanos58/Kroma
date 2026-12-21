@@ -18,6 +18,12 @@ interface WallpaperDao {
     @Query("SELECT * FROM wallpapers WHERE id IN (:ids)")
     suspend fun getByIds(ids: List<String>): List<WallpaperEntity>
 
+    @Query("SELECT id FROM wallpapers WHERE id IN (:ids)")
+    suspend fun getExistingIds(ids: List<String>): List<String>
+
+    @Query("DELETE FROM wallpapers WHERE id = :id")
+    suspend fun deleteById(id: String)
+
     @Query("SELECT * FROM wallpapers WHERE localFilePath IS NOT NULL AND localFilePath != '' ORDER BY retrievedAt DESC")
     suspend fun getDownloaded(): List<WallpaperEntity>
 
@@ -60,6 +66,9 @@ interface LocalMediaDao {
 
     @Query("SELECT * FROM local_media ORDER BY importedAt DESC")
     suspend fun getAll(): List<LocalMediaEntity>
+
+    @Query("SELECT id FROM local_media WHERE id IN (:ids)")
+    suspend fun getExistingIds(ids: List<String>): List<String>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: LocalMediaEntity)
@@ -105,6 +114,9 @@ interface CollectionDao {
 
     @Query("DELETE FROM collection_items WHERE collectionId = :collectionId AND mediaId = :mediaId")
     suspend fun removeItem(collectionId: String, mediaId: String)
+
+    @Query("DELETE FROM collection_items WHERE mediaId = :mediaId")
+    suspend fun removeMediaFromAllCollections(mediaId: String)
 }
 
 @Dao
@@ -139,6 +151,9 @@ interface HistoryDao {
     @Query("DELETE FROM history WHERE mediaId = :mediaId AND type = :type")
     suspend fun removePrevious(mediaId: String, type: String)
 
+    @Query("DELETE FROM history WHERE mediaId = :mediaId")
+    suspend fun deleteByMediaId(mediaId: String)
+
     @Query("DELETE FROM history")
     suspend fun clearAll()
 }
@@ -156,6 +171,9 @@ interface DownloadDao {
 
     @Query("DELETE FROM downloads WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM downloads WHERE mediaId = :mediaId")
+    suspend fun deleteByMediaId(mediaId: String)
 }
 
 @Dao

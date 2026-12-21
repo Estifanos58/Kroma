@@ -1,9 +1,17 @@
 package com.example.feature.settings
 
 import android.Manifest
+import android.app.StatusBarManager
+import android.content.ComponentName
+import android.graphics.drawable.Icon
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.example.R
+import com.example.platform.tile.KromaRotateTileService
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -210,6 +218,41 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth().height(48.dp).testTag("open_auto_changer_button"),
                     ) {
                         Text("Manage Playlist & Schedule")
+                    }
+                    val tileContext = LocalContext.current
+                    val tileLabel = stringResource(R.string.qs_tile_rotate_label)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        OutlinedButton(
+                            onClick = {
+                                val sbm = tileContext.getSystemService(StatusBarManager::class.java)
+                                val component = ComponentName(tileContext, KromaRotateTileService::class.java)
+                                val icon = Icon.createWithResource(tileContext, R.drawable.ic_qs_rotate)
+                                sbm?.requestAddTileService(
+                                    component,
+                                    tileLabel,
+                                    icon,
+                                    tileContext.mainExecutor,
+                                ) { resultCode ->
+                                    val msg = when (resultCode) {
+                                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Added Rotate Wallpaper tile to Quick Settings."
+                                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "Rotate Wallpaper tile is already in Quick Settings."
+                                        else -> "Tile request dismissed."
+                                    }
+                                    Toast.makeText(tileContext, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)),
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("add_qs_tile_button"),
+                        ) {
+                            Text("Add Quick Settings Tile")
+                        }
+                    } else {
+                        Text(
+                            text = "Tip: Pull down Quick Settings and tap Edit to add \"Rotate Wallpaper\".",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }

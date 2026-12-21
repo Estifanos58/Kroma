@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.database.KromaDatabase
+import com.example.data.repository.CommunityAuthState
 import com.example.data.repository.CommunityRepository
+import com.example.data.repository.InMemorySessionTokenStore
 import com.example.data.repository.PublishRequest
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
@@ -13,6 +15,8 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -26,6 +30,7 @@ import java.io.File
 class CommunityRepositoryTest {
     private lateinit var server: MockWebServer
     private lateinit var db: KromaDatabase
+    private lateinit var tokenStore: InMemorySessionTokenStore
     private lateinit var repo: CommunityRepository
 
     @Before
@@ -36,10 +41,12 @@ class CommunityRepositoryTest {
         db = Room.inMemoryDatabaseBuilder(context, KromaDatabase::class.java)
             .allowMainThreadQueries()
             .build()
+        tokenStore = InMemorySessionTokenStore()
         val baseUrl = server.url("").toString().trimEnd('/')
         repo = CommunityRepository(
             httpClient = OkHttpClient(),
             moderationDao = db.moderationDao(),
+            tokenStore = tokenStore,
             workerBaseUrlOverride = baseUrl,
             supabaseUrlOverride = baseUrl,
             supabaseAnonKeyOverride = "test-anon-key",
@@ -54,13 +61,20 @@ class CommunityRepositoryTest {
     }
 
     @Test
-    fun signInAndRefreshStatus_updatesAuthRoleAndQuota() = runTest {
+    fun authState_doesNotExposeRawTokens() {
+        val fields = CommunityAuthState::class.java.declaredFields.map { it.name.lowercase() }
+        assertFalse(fields.any { it.contains("accesstoken") || it.contains("refreshtoken") })
+    }
+
+    @Test
+    fun signInPersistsSession_andRestoreRefreshesExpiredTokenOn401() = runTest {
         server.enqueue(
             MockResponse().setBody(
                 """
                 {
-                  "access_token": "jwt_123",
-                  "refresh_token": "ref_456",
+                  "access_token": "jwt_initial",
+                  "refresh_token": "ref_1",
+                  "expires_in": 3600,
                   "user": { "id": "user-1", "email": "mod@example.org", "user_metadata": { "display_name": "Alex" } }
                 }
                 """.trimIndent(),
@@ -73,65 +87,119 @@ class CommunityRepositoryTest {
                 """.trimIndent(),
             ),
         )
-        server.enqueue(
-            MockResponse().setBody(
-                """
-                { "maxImageMb": 20, "maxVideoMb": 100, "dailyUploadLimit": 5, "storageThresholdGb": 8.0, "communityUploadsEnabled": true }
-                """.trimIndent(),
-            ),
-        )
 
         val auth = repo.signInWithEmail("mod@example.org", "password123").getOrThrow()
         assertTrue(auth.isSignedIn)
         assertTrue(auth.isModerator)
-        assertEquals("Alex", auth.displayName)
-        assertEquals(2, repo.getQuotaStatus().uploadsUsedToday)
+        assertNotNull(tokenStore.load())
+        assertEquals("jwt_initial", tokenStore.load()?.accessToken)
 
-        val quota = repo.refreshBackendStatus().getOrThrow()
-        assertTrue(quota.isEnabled)
-        assertEquals(20, quota.maxImageMb)
+        // Create a fresh repository backed by the same tokenStore to simulate app restart
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val restoredRepo = CommunityRepository(
+            httpClient = OkHttpClient(),
+            moderationDao = db.moderationDao(),
+            tokenStore = tokenStore,
+            workerBaseUrlOverride = baseUrl,
+            supabaseUrlOverride = baseUrl,
+            supabaseAnonKeyOverride = "test-anon-key",
+            uploadsEnabledOverride = true,
+        )
+
+        // /api/me returns 401 -> refresh_token -> retry /api/me succeeds
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(
+            MockResponse().setBody("""{ "access_token": "jwt_renewed", "refresh_token": "ref_2", "expires_in": 3600 }"""),
+        )
+        server.enqueue(
+            MockResponse().setBody("""{ "id": "user-1", "displayName": "Alex", "role": "moderator", "uploadsUsedToday": 2, "dailyUploadLimit": 5 }"""),
+        )
+
+        assertTrue(restoredRepo.restoreSession())
+        assertEquals("jwt_renewed", tokenStore.load()?.accessToken)
+        assertEquals("ref_2", tokenStore.load()?.refreshToken)
+
+        server.enqueue(MockResponse().setResponseCode(200))
+        restoredRepo.signOut()
+        assertFalse(restoredRepo.authState.value.isSignedIn)
+        assertNull(tokenStore.load())
     }
 
     @Test
-    fun publishWallpaperWithProgress_executesSessionPutAndFinalize() = runTest {
-        // Sign in
-        server.enqueue(MockResponse().setBody("""{ "access_token": "jwt_abc", "user": { "id": "u1", "email": "u@example.org" } }"""))
+    fun publishVideoWithPoster_executesSessionPutPosterAndFinalizeWithTerms() = runTest {
+        server.enqueue(MockResponse().setBody("""{ "access_token": "jwt_abc", "refresh_token": "r", "user": { "id": "u1", "email": "u@example.org" } }"""))
         server.enqueue(MockResponse().setBody("""{ "id": "u1", "role": "user", "uploadsUsedToday": 0, "dailyUploadLimit": 5 }"""))
         repo.signInWithEmail("u@example.org", "password123").getOrThrow()
 
-        val uploadUrl = server.url("/api/uploads/sess-1").toString()
-        // Step 1: session
-        server.enqueue(MockResponse().setBody("""{ "sessionId": "sess-1", "uploadUrl": "$uploadUrl" }"""))
-        // Step 2: binary PUT
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""{ "ok": true }"""))
-        // Step 3: finalize
-        server.enqueue(MockResponse().setBody("""{ "id": "post-99", "status": "PENDING_REVIEW" }"""))
-        // Post-upload profile refresh
-        server.enqueue(MockResponse().setBody("""{ "id": "u1", "role": "user", "uploadsUsedToday": 1, "dailyUploadLimit": 5 }"""))
-
-        val temp = File.createTempFile("kroma_upload_", ".jpg")
+        val videoTemp = File.createTempFile("kroma_video_", ".mp4")
+        val posterTemp = File.createTempFile("kroma_poster_", ".jpg")
         try {
-            temp.writeBytes(ByteArray(1024) { 42 })
+            videoTemp.writeBytes(ByteArray(1024) { 42 })
+            posterTemp.writeBytes(ByteArray(256) { 9 })
+
+            // Missing terms must fail before hitting network
+            val missingTerms = repo.publishWallpaperWithProgress(
+                request = PublishRequest(
+                    file = videoTemp,
+                    mimeType = "video/mp4",
+                    title = "Aurora Loop",
+                    description = "Motion loop",
+                    categoryId = "nature",
+                    rightsAccepted = true,
+                    termsAccepted = false,
+                ),
+            )
+            assertTrue(missingTerms.isFailure)
+
+            val uploadUrl = server.url("/api/uploads/sess-1").toString()
+            val posterUrl = server.url("/api/uploads/sess-1/poster").toString()
+            server.enqueue(MockResponse().setBody("""{ "sessionId": "sess-1", "uploadUrl": "$uploadUrl", "posterUploadUrl": "$posterUrl" }"""))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{ "ok": true }"""))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{ "ok": true }"""))
+            server.enqueue(MockResponse().setBody("""{ "id": "post-99", "status": "PENDING_REVIEW" }"""))
+            server.enqueue(MockResponse().setBody("""{ "id": "u1", "role": "user", "uploadsUsedToday": 1, "dailyUploadLimit": 5 }"""))
+
             val progressSteps = mutableListOf<Int>()
             val postId = repo.publishWallpaperWithProgress(
                 request = PublishRequest(
-                    file = temp,
-                    mimeType = "image/jpeg",
-                    title = "Sunset Ridge",
-                    description = "Original capture",
+                    file = videoTemp,
+                    mimeType = "video/mp4",
+                    title = "Aurora Loop",
+                    description = "Motion loop",
                     categoryId = "nature",
                     width = 1080,
-                    height = 2400,
+                    height = 1920,
+                    durationMs = 5000L,
                     rightsAccepted = true,
+                    termsAccepted = true,
+                    termsVersion = PublishRequest.CURRENT_TERMS_VERSION,
+                    posterFile = posterTemp,
+                    posterMimeType = "image/jpeg",
                 ),
                 onProgress = { progressSteps.add(it) },
             ).getOrThrow()
 
             assertEquals("post-99", postId)
+            assertTrue(progressSteps.contains(76))
             assertTrue(progressSteps.contains(100))
             assertEquals(1, repo.getQuotaStatus().uploadsUsedToday)
+
+            // Drain sign-in + profile requests, inspect session/put/poster/finalize
+            server.takeRequest() // token
+            server.takeRequest() // /api/me
+            val sessionReq = server.takeRequest()
+            val sessionJson = org.json.JSONObject(sessionReq.body.readUtf8())
+            assertTrue(sessionJson.getBoolean("terms_accepted"))
+            assertEquals("image/jpeg", sessionJson.getString("poster_mime"))
+            assertEquals("PUT", server.takeRequest().method) // main video
+            val posterReq = server.takeRequest()
+            assertEquals("PUT", posterReq.method)
+            assertTrue(posterReq.path!!.endsWith("/poster"))
+            val finalizeJson = org.json.JSONObject(server.takeRequest().body.readUtf8())
+            assertTrue(finalizeJson.getBoolean("terms_accepted"))
         } finally {
-            temp.delete()
+            videoTemp.delete()
+            posterTemp.delete()
         }
     }
 

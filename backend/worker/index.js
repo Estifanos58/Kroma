@@ -1,9 +1,15 @@
 /**
- * Kroma Optional Cloudflare Worker API (Free-tier compatible).
+ * Kroma Optional Cloudflare Worker API (Free-tier compatible, hardened).
  * Protects Cloudflare R2 credentials & Supabase service-role keys strictly on the server.
- * Enforces: JWT authentication, profile role checks, MIME/size/daily quotas,
- * 8 GB free-tier storage cap, opaque UUID object keys, R2 upload verification,
- * auditable moderation actions, and communityUploadsEnabled kill switch.
+ * Enforces:
+ *  - JWT authentication & server-side profile role checks
+ *  - Server-side Terms of Use acceptance & version recording
+ *  - Fail-closed daily upload quota & 8 GB storage cap (including active pending sessions)
+ *  - Session expiry enforcement on binary PUT, poster PUT, and finalize
+ *  - Streaming R2 uploads with incremental byte-limit enforcement (no full-body RAM buffering)
+ *  - Video poster upload, verification, promotion, and cleanup
+ *  - Idempotent, safely recoverable finalization and moderation ordering
+ *  - Public /api/media access gated against APPROVED + public DB state (blocks HIDDEN/REJECTED)
  *
  * Bindings expected via wrangler.toml / dashboard secrets:
  *  - R2_BUCKET (R2 binding)
@@ -20,9 +26,13 @@
 
 const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const ALLOWED_VIDEO_TYPES = new Set(["video/mp4", "video/webm"]);
+const ALLOWED_POSTER_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SESSION_TTL_SECONDS = 600;
+const SIZE_TOLERANCE_BYTES = 1024;
+const MAX_POSTER_BYTES = 5 * 1024 * 1024;
 const RIGHTS_DECLARATION_VERSION = "1.0";
+export const TERMS_VERSION = "1.0";
 
 function baseHeaders(request, env, isAuthenticated = false) {
   const headers = {
@@ -36,7 +46,6 @@ function baseHeaders(request, env, isAuthenticated = false) {
     headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type";
     headers["Vary"] = "Origin";
   } else if (!isAuthenticated && reqOrigin && !env.ALLOWED_ORIGIN) {
-    // Public read-only endpoints only; no wildcard on authenticated endpoints.
     headers["Vary"] = "Origin";
   }
   return headers;
@@ -81,33 +90,96 @@ async function verifySupabaseUser(authHeader, env) {
 }
 
 async function fetchProfile(userId, env, authHeader) {
-  const url = `${env.SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=id,display_name,role,account_state&limit=1`;
+  const url = `${env.SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=id,display_name,role,account_state,terms_version&limit=1`;
   const resp = await fetch(url, { headers: serviceHeaders(env, authHeader) });
   if (!resp.ok) return null;
   const rows = await resp.json().catch(() => []);
   return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
 }
 
-async function countUploadsLast24h(userId, env, authHeader) {
-  const sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-  const url = `${env.SUPABASE_URL}/rest/v1/community_wallpapers?owner_id=eq.${encodeURIComponent(userId)}&created_at=gte.${encodeURIComponent(sinceIso)}&select=id`;
-  const resp = await fetch(url, { headers: { ...serviceHeaders(env, authHeader), Prefer: "count=exact" } });
-  if (!resp.ok) return 0;
+async function fetchExactCount(url, headers) {
+  const resp = await fetch(url, { headers: { ...headers, Prefer: "count=exact" } });
+  if (!resp.ok) {
+    throw new Error(`COUNT_QUERY_FAILED_${resp.status}`);
+  }
   const contentRange = resp.headers.get("content-range") || "";
   const totalPart = contentRange.split("/")[1];
-  const parsed = Number(totalPart);
-  if (Number.isFinite(parsed) && parsed >= 0) return parsed;
-  const rows = await resp.json().catch(() => []);
-  return Array.isArray(rows) ? rows.length : 0;
+  if (totalPart !== undefined && totalPart !== "*") {
+    const parsed = Number(totalPart);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  const rows = await resp.json();
+  if (!Array.isArray(rows)) {
+    throw new Error("COUNT_QUERY_INVALID_BODY");
+  }
+  return rows.length;
 }
 
-async function estimateStoredBytes(env) {
-  const url = `${env.SUPABASE_URL}/rest/v1/community_wallpapers?moderation_status=in.(PENDING_REVIEW,APPROVED)&select=size_bytes`;
-  const resp = await fetch(url, { headers: serviceHeaders(env) });
-  if (!resp.ok) return 0;
-  const rows = await resp.json().catch(() => []);
-  if (!Array.isArray(rows)) return 0;
-  return rows.reduce((sum, r) => sum + Number(r.size_bytes || 0), 0);
+/**
+ * Fail-closed daily upload quota count.
+ * Counts BOTH persisted community_wallpapers in the last 24h AND active non-expired pending upload_sessions.
+ */
+export async function countUploadsLast24h(userId, env, authHeader = null) {
+  if (!env.SUPABASE_URL) throw new Error("SUPABASE_URL_MISSING");
+  const nowMs = Date.now();
+  const sinceIso = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
+  const nowIso = new Date(nowMs).toISOString();
+  const headers = serviceHeaders(env, authHeader);
+
+  const wallpapersUrl =
+    `${env.SUPABASE_URL}/rest/v1/community_wallpapers` +
+    `?owner_id=eq.${encodeURIComponent(userId)}&created_at=gte.${encodeURIComponent(sinceIso)}&select=id`;
+  const pendingSessionsUrl =
+    `${env.SUPABASE_URL}/rest/v1/upload_sessions` +
+    `?owner_id=eq.${encodeURIComponent(userId)}&status=in.(ISSUED,UPLOADED)` +
+    `&expires_at=gt.${encodeURIComponent(nowIso)}&created_at=gte.${encodeURIComponent(sinceIso)}&select=id`;
+
+  const [wallpaperCount, pendingCount] = await Promise.all([
+    fetchExactCount(wallpapersUrl, headers),
+    fetchExactCount(pendingSessionsUrl, headers),
+  ]);
+  return wallpaperCount + pendingCount;
+}
+
+/**
+ * Fail-closed project storage usage calculation.
+ * Includes active community_wallpapers (including HIDDEN occupying storage) + posters
+ * AND reserved bytes of non-expired pending upload_sessions.
+ */
+export async function estimateStoredBytes(env) {
+  if (!env.SUPABASE_URL) throw new Error("SUPABASE_URL_MISSING");
+  const nowIso = new Date().toISOString();
+  const headers = serviceHeaders(env);
+
+  const wallpapersUrl =
+    `${env.SUPABASE_URL}/rest/v1/community_wallpapers` +
+    `?moderation_status=in.(PENDING_REVIEW,APPROVED,HIDDEN)&select=size_bytes,poster_size_bytes`;
+  const pendingSessionsUrl =
+    `${env.SUPABASE_URL}/rest/v1/upload_sessions` +
+    `?status=in.(ISSUED,UPLOADED)&expires_at=gt.${encodeURIComponent(nowIso)}&select=expected_size_bytes,poster_size_bytes`;
+
+  const [wpResp, sessResp] = await Promise.all([
+    fetch(wallpapersUrl, { headers }),
+    fetch(pendingSessionsUrl, { headers }),
+  ]);
+  if (!wpResp.ok) throw new Error(`STORAGE_WALLPAPERS_QUERY_FAILED_${wpResp.status}`);
+  if (!sessResp.ok) throw new Error(`STORAGE_SESSIONS_QUERY_FAILED_${sessResp.status}`);
+
+  const wpRows = await wpResp.json();
+  const sessRows = await sessResp.json();
+  if (!Array.isArray(wpRows) || !Array.isArray(sessRows)) {
+    throw new Error("STORAGE_QUERY_INVALID_BODY");
+  }
+
+  const wallpaperBytes = wpRows.reduce(
+    (sum, r) => sum + Number(r.size_bytes || 0) + Number(r.poster_size_bytes || 0),
+    0,
+  );
+  const reservedBytes = sessRows.reduce(
+    (sum, r) => sum + Number(r.expected_size_bytes || 0) + Number(r.poster_size_bytes || 0),
+    0,
+  );
+  return wallpaperBytes + reservedBytes;
 }
 
 function isSafeObjectKey(key) {
@@ -118,6 +190,113 @@ function isSafeObjectKey(key) {
 
 function buildMediaUrl(requestUrl, key) {
   return `${requestUrl.origin}/api/media/${key.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+function isSessionExpired(session) {
+  const parsed = Date.parse(session?.expires_at || "");
+  if (!Number.isFinite(parsed)) return true;
+  return Date.now() > parsed;
+}
+
+async function markSessionStatus(sessionId, status, env, authHeader) {
+  await fetch(
+    `${env.SUPABASE_URL}/rest/v1/upload_sessions?id=eq.${encodeURIComponent(sessionId)}`,
+    {
+      method: "PATCH",
+      headers: serviceHeaders(env, authHeader),
+      body: JSON.stringify({ status }),
+    },
+  ).catch(() => {});
+}
+
+function isTermsAccepted(body) {
+  return body?.terms_accepted === true && String(body?.terms_version || "").trim() === TERMS_VERSION;
+}
+
+/**
+ * Streams an incoming request body straight into R2 while enforcing an upper byte limit
+ * chunk-by-chunk — avoids buffering 20–100 MB payloads in Worker memory.
+ */
+export async function streamBodyToR2WithLimit(
+  bucket,
+  objectKey,
+  request,
+  expectedMaxBytes,
+  options = {},
+) {
+  const hardLimit = Number(expectedMaxBytes) + SIZE_TOLERANCE_BYTES;
+  const contentLengthHeader = request.headers.get("Content-Length");
+  if (contentLengthHeader !== null) {
+    const declared = Number(contentLengthHeader);
+    if (!Number.isFinite(declared) || declared <= 0 || declared > hardLimit) {
+      return { ok: false, status: 413, error: "Uploaded payload size does not match session limit." };
+    }
+  }
+  if (!request.body) {
+    return { ok: false, status: 400, error: "Empty upload stream." };
+  }
+
+  let byteCount = 0;
+  let limitExceeded = false;
+
+  const countingStream = new TransformStream({
+    transform(chunk, controller) {
+      const len = chunk?.byteLength || 0;
+      byteCount += len;
+      if (byteCount > hardLimit) {
+        limitExceeded = true;
+        controller.error(new Error("SIZE_LIMIT_EXCEEDED"));
+        return;
+      }
+      controller.enqueue(chunk);
+    },
+  });
+
+  const limitedBody = request.body.pipeThrough(countingStream);
+
+  try {
+    await bucket.put(objectKey, limitedBody, options);
+  } catch (err) {
+    await bucket.delete(objectKey).catch(() => {});
+    if (limitExceeded || String(err?.message || "").includes("SIZE_LIMIT_EXCEEDED")) {
+      return { ok: false, status: 413, error: "Uploaded stream exceeded session size limit." };
+    }
+    return { ok: false, status: 502, error: "Storage write failed during streaming upload." };
+  }
+
+  if (byteCount <= 0) {
+    await bucket.delete(objectKey).catch(() => {});
+    return { ok: false, status: 400, error: "Uploaded payload was empty." };
+  }
+
+  return { ok: true, uploadedBytes: byteCount };
+}
+
+async function copyR2Object(bucket, srcKey, dstKey, cacheControl) {
+  const obj = await bucket.get(srcKey);
+  if (!obj) return false;
+  await bucket.put(dstKey, obj.body, {
+    httpMetadata: {
+      contentType: obj.httpMetadata?.contentType || "application/octet-stream",
+      cacheControl,
+    },
+    customMetadata: obj.customMetadata,
+  });
+  return true;
+}
+
+async function isPublicKeyApproved(rawKey, env) {
+  if (!env.SUPABASE_URL) return { ok: false, status: 503 };
+  const encoded = encodeURIComponent(rawKey);
+  const queryUrl =
+    `${env.SUPABASE_URL}/rest/v1/community_wallpapers` +
+    `?or=(object_key.eq.${encoded},preview_key.eq.${encoded})` +
+    `&moderation_status=eq.APPROVED&visibility=eq.public&select=id&limit=1`;
+  const resp = await fetch(queryUrl, { headers: serviceHeaders(env) });
+  if (!resp.ok) return { ok: false, status: 503 };
+  const rows = await resp.json().catch(() => null);
+  if (!Array.isArray(rows) || rows.length === 0) return { ok: false, status: 404 };
+  return { ok: true, status: 200 };
 }
 
 export default {
@@ -131,37 +310,60 @@ export default {
       return new Response(null, { status: 204, headers: baseHeaders(request, env, true) });
     }
 
-    // 1. Health, kill-switch & free-tier quota status
+    // 1. Health, kill-switch & fail-closed free-tier quota status
     if (path === "/api/status" && method === "GET") {
-      const storageBytes = env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY
-        ? await estimateStoredBytes(env).catch(() => 0)
-        : 0;
       const thresholdGb = Number(env.PROJECT_STORAGE_THRESHOLD_GB || 8);
-      const storageHealthy = storageBytes < thresholdGb * 1024 * 1024 * 1024;
+      const thresholdBytes = thresholdGb * 1024 * 1024 * 1024;
+      let storageBytes = null;
+      let storageCheckFailed = false;
+      let storageHealthy = false;
+
+      if (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
+        try {
+          storageBytes = await estimateStoredBytes(env);
+          storageHealthy = storageBytes < thresholdBytes;
+        } catch {
+          storageCheckFailed = true;
+          storageHealthy = false;
+        }
+      } else {
+        storageCheckFailed = true;
+        storageHealthy = false;
+      }
+
       return json({
         communityUploadsEnabled: env.COMMUNITY_UPLOADS_ENABLED === "true" && storageHealthy,
         killSwitchActive: env.COMMUNITY_UPLOADS_ENABLED !== "true",
+        storageCheckFailed,
         storageThresholdReached: !storageHealthy,
-        storageUsedBytes: storageBytes,
+        storageUsedBytes: storageBytes ?? 0,
         storageThresholdGb: thresholdGb,
         maxImageMb: Number(env.ALLOWED_IMAGE_MB || 20),
         maxVideoMb: Number(env.ALLOWED_VIDEO_MB || 100),
+        maxPosterMb: 5,
         dailyUploadLimit: Number(env.DAILY_UPLOAD_LIMIT || 5),
+        termsVersion: TERMS_VERSION,
       }, 200, request, env);
     }
 
-    // 2. Authenticated user profile + quota
+    // 2. Authenticated user profile + quota (fail closed if quota check fails)
     if (path === "/api/me" && method === "GET") {
       const user = await verifySupabaseUser(authHeader, env);
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
       const profile = await fetchProfile(user.id, env, authHeader);
-      const usedToday = await countUploadsLast24h(user.id, env, authHeader);
+      let usedToday;
+      try {
+        usedToday = await countUploadsLast24h(user.id, env, authHeader);
+      } catch {
+        return json({ error: "Quota service unavailable. Try again shortly." }, 503, request, env, true);
+      }
       return json({
         id: user.id,
         email: user.email || "",
         displayName: profile?.display_name || user.email?.split("@")[0] || "Creator",
         role: profile?.role || "user",
         accountState: profile?.account_state || "active",
+        termsVersion: profile?.terms_version || null,
         uploadsUsedToday: usedToday,
         dailyUploadLimit: Number(env.DAILY_UPLOAD_LIMIT || 5),
       }, 200, request, env, true);
@@ -194,7 +396,9 @@ export default {
         category_id: row.category_id,
         tags: Array.isArray(row.tags) ? row.tags : [],
         media_type: row.media_type,
-        preview_url: buildMediaUrl(url, row.preview_key || row.object_key),
+        preview_url: row.preview_key
+          ? buildMediaUrl(url, row.preview_key)
+          : (row.media_type === "IMAGE" ? buildMediaUrl(url, row.object_key) : ""),
         download_url: buildMediaUrl(url, row.object_key),
         moderation_status: row.moderation_status,
         visibility: row.visibility,
@@ -207,7 +411,7 @@ export default {
       return json(mapped, 200, request, env);
     }
 
-    // 4. Owner's own uploads (includes PENDING_REVIEW & REJECTED)
+    // 4. Owner's own uploads (includes PENDING_REVIEW, HIDDEN, REJECTED)
     if (path === "/api/community/my-uploads" && method === "GET") {
       const user = await verifySupabaseUser(authHeader, env);
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
@@ -224,7 +428,9 @@ export default {
         category_id: row.category_id,
         tags: Array.isArray(row.tags) ? row.tags : [],
         media_type: row.media_type,
-        preview_url: buildMediaUrl(url, row.preview_key || row.object_key),
+        preview_url: row.preview_key
+          ? buildMediaUrl(url, row.preview_key)
+          : (row.media_type === "IMAGE" ? buildMediaUrl(url, row.object_key) : ""),
         moderation_status: row.moderation_status,
         visibility: row.visibility,
         likes_count: Array.isArray(row.wallpaper_likes) ? (row.wallpaper_likes[0]?.count || 0) : 0,
@@ -236,7 +442,7 @@ export default {
       return json(mapped, 200, request, env, true);
     }
 
-    // 5. Delete own wallpaper (or moderator removal)
+    // 5. Delete own wallpaper (DB delete FIRST so failures never orphan metadata pointing to gone objects)
     const deleteMatch = path.match(/^\/api\/community\/wallpapers\/([0-9a-f-]+)$/i);
     if (deleteMatch && method === "DELETE") {
       const wallpaperId = deleteMatch[1];
@@ -250,6 +456,7 @@ export default {
         `${env.SUPABASE_URL}/rest/v1/community_wallpapers?id=eq.${encodeURIComponent(wallpaperId)}&select=id,owner_id,object_key,preview_key&limit=1`,
         { headers: serviceHeaders(env, authHeader) },
       );
+      if (!lookupResp.ok) return json({ error: "Failed to look up wallpaper." }, 502, request, env, true);
       const rows = await lookupResp.json().catch(() => []);
       const row = Array.isArray(rows) ? rows[0] : null;
       if (!row) return json({ error: "Wallpaper not found." }, 404, request, env, true);
@@ -257,17 +464,18 @@ export default {
         return json({ error: "Forbidden." }, 403, request, env, true);
       }
 
+      const delResp = await fetch(
+        `${env.SUPABASE_URL}/rest/v1/community_wallpapers?id=eq.${encodeURIComponent(wallpaperId)}`,
+        { method: "DELETE", headers: serviceHeaders(env, authHeader) },
+      );
+      if (!delResp.ok) return json({ error: "Failed to delete wallpaper record." }, 502, request, env, true);
+
       if (env.R2_BUCKET) {
         if (row.object_key) await env.R2_BUCKET.delete(row.object_key).catch(() => {});
         if (row.preview_key && row.preview_key !== row.object_key) {
           await env.R2_BUCKET.delete(row.preview_key).catch(() => {});
         }
       }
-      const delResp = await fetch(
-        `${env.SUPABASE_URL}/rest/v1/community_wallpapers?id=eq.${encodeURIComponent(wallpaperId)}`,
-        { method: "DELETE", headers: serviceHeaders(env, authHeader) },
-      );
-      if (!delResp.ok) return json({ error: "Failed to delete wallpaper record." }, 502, request, env, true);
       return json({ deleted: true, id: wallpaperId }, 200, request, env, true);
     }
 
@@ -283,6 +491,7 @@ export default {
         `${env.SUPABASE_URL}/rest/v1/wallpaper_likes?user_id=eq.${encodeURIComponent(user.id)}&wallpaper_id=eq.${encodeURIComponent(wallpaperId)}&select=wallpaper_id&limit=1`,
         { headers: serviceHeaders(env, authHeader) },
       );
+      if (!checkResp.ok) return json({ error: "Unable to check like state." }, 502, request, env, true);
       const existing = await checkResp.json().catch(() => []);
       if (Array.isArray(existing) && existing.length > 0) {
         await fetch(
@@ -300,7 +509,7 @@ export default {
       return json({ liked: true, wallpaperId }, 200, request, env, true);
     }
 
-    // 7. Create validated upload session (persisted in Supabase upload_sessions)
+    // 7. Create validated upload session (enforces terms, fail-closed quota/storage, optional video poster)
     if (path === "/api/upload-sessions" && method === "POST") {
       if (env.COMMUNITY_UPLOADS_ENABLED !== "true") {
         return json({ error: "Community uploads are currently paused." }, 503, request, env, true);
@@ -319,6 +528,10 @@ export default {
       const body = await request.json().catch(() => null);
       if (!body) return json({ error: "Invalid JSON body." }, 400, request, env, true);
 
+      if (!isTermsAccepted(body)) {
+        return json({ error: `Terms of Use (version ${TERMS_VERSION}) must be accepted before uploading.` }, 400, request, env, true);
+      }
+
       const mime = String(body.mime_type || "").toLowerCase().trim();
       const sizeBytes = Number(body.size_bytes || 0);
       const isImage = ALLOWED_IMAGE_TYPES.has(mime);
@@ -331,44 +544,89 @@ export default {
         return json({ error: "File size exceeds configured free-tier limit." }, 413, request, env, true);
       }
 
-      // Free-tier quota enforcement
+      let posterMime = null;
+      let posterSizeBytes = 0;
+      if (isVideo && body.poster_mime) {
+        const candidatePosterMime = String(body.poster_mime).toLowerCase().trim();
+        const candidatePosterSize = Number(body.poster_size_bytes || 0);
+        if (!ALLOWED_POSTER_TYPES.has(candidatePosterMime)) {
+          return json({ error: "Unsupported video poster MIME type." }, 415, request, env, true);
+        }
+        if (!Number.isFinite(candidatePosterSize) || candidatePosterSize <= 0 || candidatePosterSize > MAX_POSTER_BYTES) {
+          return json({ error: "Video poster exceeds 5 MB limit." }, 413, request, env, true);
+        }
+        posterMime = candidatePosterMime;
+        posterSizeBytes = Math.floor(candidatePosterSize);
+      }
+
+      // Fail-closed quota & storage enforcement (counts pending active sessions)
       const dailyLimit = Number(env.DAILY_UPLOAD_LIMIT || 5);
-      const usedToday = await countUploadsLast24h(user.id, env, authHeader);
+      let usedToday;
+      let storedBytes;
+      try {
+        [usedToday, storedBytes] = await Promise.all([
+          countUploadsLast24h(user.id, env, authHeader),
+          estimateStoredBytes(env),
+        ]);
+      } catch {
+        return json({ error: "Quota and storage verification failed. Uploads temporarily paused." }, 503, request, env, true);
+      }
+
       if (usedToday >= dailyLimit) {
         return json({ error: `Daily upload limit (${dailyLimit}) reached. Try again tomorrow.` }, 429, request, env, true);
       }
       const thresholdBytes = Number(env.PROJECT_STORAGE_THRESHOLD_GB || 8) * 1024 * 1024 * 1024;
-      const storedBytes = await estimateStoredBytes(env);
-      if (storedBytes + sizeBytes > thresholdBytes) {
+      if (storedBytes + sizeBytes + posterSizeBytes > thresholdBytes) {
         return json({ error: "Community storage safety threshold reached. Uploads are temporarily paused." }, 503, request, env, true);
       }
 
-      // Generate opaque UUID object key — never trust client filenames
+      // Generate opaque UUID object keys — never trust client filenames
       const ext = mime.split("/")[1].replace("jpeg", "jpg");
       const sessionId = crypto.randomUUID();
       const objectKey = `staging/${user.id}/${crypto.randomUUID()}.${ext}`;
+      const posterKey = posterMime
+        ? `staging/${user.id}/${crypto.randomUUID()}_poster.${posterMime.split("/")[1].replace("jpeg", "jpg")}`
+        : null;
       const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString();
+
+      const insertPayload = {
+        id: sessionId,
+        owner_id: user.id,
+        object_key: objectKey,
+        expected_mime: mime,
+        expected_size_bytes: Math.floor(sizeBytes),
+        poster_key: posterKey,
+        poster_mime: posterMime,
+        poster_size_bytes: posterSizeBytes,
+        status: "ISSUED",
+        expires_at: expiresAt,
+      };
 
       const insertResp = await fetch(`${env.SUPABASE_URL}/rest/v1/upload_sessions`, {
         method: "POST",
         headers: { ...serviceHeaders(env, authHeader), Prefer: "return=representation" },
-        body: JSON.stringify({
-          id: sessionId,
-          owner_id: user.id,
-          object_key: objectKey,
-          expected_mime: mime,
-          expected_size_bytes: Math.floor(sizeBytes),
-          status: "ISSUED",
-          expires_at: expiresAt,
-        }),
+        body: JSON.stringify(insertPayload),
       });
       if (!insertResp.ok) {
         return json({ error: "Failed to persist upload session." }, 502, request, env, true);
       }
+
+      // Best-effort record of terms acceptance on profile
+      await fetch(`${env.SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(user.id)}`, {
+        method: "PATCH",
+        headers: serviceHeaders(env, authHeader),
+        body: JSON.stringify({
+          terms_version: TERMS_VERSION,
+          terms_accepted_at: new Date().toISOString(),
+        }),
+      }).catch(() => {});
+
       return json({
         sessionId,
         objectKey,
         uploadUrl: `${url.origin}/api/uploads/${sessionId}`,
+        posterKey,
+        posterUploadUrl: posterKey ? `${url.origin}/api/uploads/${sessionId}/poster` : null,
         status: "ISSUED",
         maxBytes,
         expiresAt,
@@ -376,7 +634,69 @@ export default {
       }, 201, request, env, true);
     }
 
-    // 8. Binary R2 upload endpoint tied to an issued session
+    // 8a. Streaming video poster PUT upload endpoint
+    const posterUploadMatch = path.match(/^\/api\/uploads\/([0-9a-f-]+)\/poster$/i);
+    if (posterUploadMatch && method === "PUT") {
+      const sessionId = posterUploadMatch[1];
+      if (!UUID_RE.test(sessionId)) return json({ error: "Invalid session ID." }, 400, request, env, true);
+      if (!env.R2_BUCKET) return json({ error: "R2 storage binding not configured." }, 503, request, env, true);
+
+      const user = await verifySupabaseUser(authHeader, env);
+      if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
+
+      const sResp = await fetch(
+        `${env.SUPABASE_URL}/rest/v1/upload_sessions?id=eq.${encodeURIComponent(sessionId)}&select=*&limit=1`,
+        { headers: serviceHeaders(env, authHeader) },
+      );
+      if (!sResp.ok) return json({ error: "Failed to load upload session." }, 502, request, env, true);
+      const sessions = await sResp.json().catch(() => []);
+      const session = Array.isArray(sessions) ? sessions[0] : null;
+      if (!session) return json({ error: "Upload session not found." }, 404, request, env, true);
+      if (session.owner_id !== user.id) return json({ error: "Forbidden." }, 403, request, env, true);
+      if (!session.poster_key || !session.poster_mime) {
+        return json({ error: "Upload session does not include a video poster." }, 400, request, env, true);
+      }
+      if (session.status !== "ISSUED" && session.status !== "UPLOADED") {
+        return json({ error: "Upload session already finalized or expired." }, 409, request, env, true);
+      }
+      if (isSessionExpired(session)) {
+        await markSessionStatus(sessionId, "EXPIRED", env, authHeader);
+        return json({ error: "Upload session expired." }, 410, request, env, true);
+      }
+
+      const contentType = (request.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
+      if (contentType !== session.poster_mime) {
+        return json({ error: `Content-Type mismatch. Expected ${session.poster_mime}.` }, 415, request, env, true);
+      }
+
+      const putRes = await streamBodyToR2WithLimit(
+        env.R2_BUCKET,
+        session.poster_key,
+        request,
+        Number(session.poster_size_bytes || MAX_POSTER_BYTES),
+        {
+          httpMetadata: {
+            contentType: session.poster_mime,
+            cacheControl: "private, max-age=3600",
+          },
+          customMetadata: {
+            ownerId: user.id,
+            sessionId,
+            kind: "poster",
+          },
+        },
+      );
+      if (!putRes.ok) {
+        return json({ error: putRes.error }, putRes.status, request, env, true);
+      }
+      return json({
+        sessionId,
+        posterKey: session.poster_key,
+        uploadedBytes: putRes.uploadedBytes,
+      }, 200, request, env, true);
+    }
+
+    // 8b. Streaming binary R2 upload endpoint tied to an issued session
     const uploadMatch = path.match(/^\/api\/uploads\/([0-9a-f-]+)$/i);
     if (uploadMatch && method === "PUT") {
       const sessionId = uploadMatch[1];
@@ -390,12 +710,16 @@ export default {
         `${env.SUPABASE_URL}/rest/v1/upload_sessions?id=eq.${encodeURIComponent(sessionId)}&select=*&limit=1`,
         { headers: serviceHeaders(env, authHeader) },
       );
+      if (!sResp.ok) return json({ error: "Failed to load upload session." }, 502, request, env, true);
       const sessions = await sResp.json().catch(() => []);
       const session = Array.isArray(sessions) ? sessions[0] : null;
       if (!session) return json({ error: "Upload session not found." }, 404, request, env, true);
       if (session.owner_id !== user.id) return json({ error: "Forbidden." }, 403, request, env, true);
-      if (session.status !== "ISSUED") return json({ error: "Upload session already used or expired." }, 409, request, env, true);
-      if (Date.now() > Date.parse(session.expires_at)) {
+      if (session.status !== "ISSUED") {
+        return json({ error: "Upload session already used or expired." }, 409, request, env, true);
+      }
+      if (isSessionExpired(session)) {
+        await markSessionStatus(sessionId, "EXPIRED", env, authHeader);
         return json({ error: "Upload session expired." }, 410, request, env, true);
       }
 
@@ -404,29 +728,35 @@ export default {
         return json({ error: `Content-Type mismatch. Expected ${session.expected_mime}.` }, 415, request, env, true);
       }
 
-      const buf = await request.arrayBuffer();
-      if (buf.byteLength <= 0 || buf.byteLength > Number(session.expected_size_bytes) + 1024) {
-        return json({ error: "Uploaded payload size does not match session limit." }, 413, request, env, true);
+      const putRes = await streamBodyToR2WithLimit(
+        env.R2_BUCKET,
+        session.object_key,
+        request,
+        Number(session.expected_size_bytes),
+        {
+          httpMetadata: {
+            contentType: session.expected_mime,
+            cacheControl: "private, max-age=3600",
+          },
+          customMetadata: {
+            ownerId: user.id,
+            sessionId,
+          },
+        },
+      );
+      if (!putRes.ok) {
+        return json({ error: putRes.error }, putRes.status, request, env, true);
       }
 
-      await env.R2_BUCKET.put(session.object_key, buf, {
-        httpMetadata: {
-          contentType: session.expected_mime,
-          cacheControl: "private, max-age=3600",
-        },
-        customMetadata: {
-          ownerId: user.id,
-          sessionId,
-        },
-      });
+      await markSessionStatus(sessionId, "UPLOADED", env, authHeader);
       return json({
         sessionId,
         objectKey: session.object_key,
-        uploadedBytes: buf.byteLength,
+        uploadedBytes: putRes.uploadedBytes,
       }, 200, request, env, true);
     }
 
-    // 9. Finalize upload: verify R2 object exists, persist metadata + rights declaration
+    // 9. Idempotent, expiry-checked, recoverable finalize upload endpoint
     const finalizeMatch = path.match(/^\/api\/upload-sessions\/([0-9a-f-]+)\/finalize$/i);
     if (finalizeMatch && method === "POST") {
       const sessionId = finalizeMatch[1];
@@ -458,75 +788,137 @@ export default {
       if (!rightsAccepted) {
         return json({ error: "You must confirm you own the rights to publish this media." }, 400, request, env, true);
       }
+      if (!isTermsAccepted(body)) {
+        return json({ error: `Terms of Use (version ${TERMS_VERSION}) must be accepted to publish.` }, 400, request, env, true);
+      }
 
       const sResp = await fetch(
         `${env.SUPABASE_URL}/rest/v1/upload_sessions?id=eq.${encodeURIComponent(sessionId)}&select=*&limit=1`,
         { headers: serviceHeaders(env, authHeader) },
       );
+      if (!sResp.ok) return json({ error: "Failed to load upload session." }, 502, request, env, true);
       const sessions = await sResp.json().catch(() => []);
       const session = Array.isArray(sessions) ? sessions[0] : null;
       if (!session) return json({ error: "Upload session not found." }, 404, request, env, true);
       if (session.owner_id !== user.id) return json({ error: "Forbidden." }, 403, request, env, true);
-      if (session.status !== "ISSUED") return json({ error: "Session already finalized." }, 409, request, env, true);
+
+      // Idempotent recovery: check if a wallpaper was already created for this session_id
+      const existingWpResp = await fetch(
+        `${env.SUPABASE_URL}/rest/v1/community_wallpapers?session_id=eq.${encodeURIComponent(sessionId)}&select=id,object_key,preview_key,moderation_status&limit=1`,
+        { headers: serviceHeaders(env, authHeader) },
+      );
+      const existingRows = existingWpResp.ok ? await existingWpResp.json().catch(() => []) : [];
+      const existingWp = Array.isArray(existingRows) ? existingRows[0] : null;
+
+      if (!existingWp) {
+        if (session.status !== "ISSUED" && session.status !== "UPLOADED") {
+          return json({ error: "Session already finalized or expired." }, 409, request, env, true);
+        }
+        if (isSessionExpired(session)) {
+          await markSessionStatus(sessionId, "EXPIRED", env, authHeader);
+          return json({ error: "Upload session expired before finalization." }, 410, request, env, true);
+        }
+      }
 
       const objHead = await env.R2_BUCKET.head(session.object_key);
-      if (!objHead) {
+      if (!objHead && !existingWp) {
         return json({ error: "Uploaded object not found in storage. Complete the PUT upload first." }, 400, request, env, true);
       }
-      const mediaType = ALLOWED_VIDEO_TYPES.has(session.expected_mime) ? "VIDEO" : "IMAGE";
-      const wpResp = await fetch(`${env.SUPABASE_URL}/rest/v1/community_wallpapers`, {
-        method: "POST",
-        headers: { ...serviceHeaders(env, authHeader), Prefer: "return=representation" },
-        body: JSON.stringify({
-          owner_id: user.id,
-          title,
-          description,
-          media_type: mediaType,
-          object_key: session.object_key,
-          preview_key: session.object_key,
-          mime_type: session.expected_mime,
-          width,
-          height,
-          duration_ms: durationMs,
-          size_bytes: objHead.size,
-          category_id: categoryId,
-          tags,
-          visibility: "public",
-          moderation_status: "PENDING_REVIEW",
-        }),
-      });
-      if (!wpResp.ok) {
-        return json({ error: "Failed to save wallpaper metadata." }, 502, request, env, true);
-      }
-      const wpRows = await wpResp.json().catch(() => []);
-      const created = Array.isArray(wpRows) ? wpRows[0] : null;
-      if (!created?.id) return json({ error: "Unexpected response creating wallpaper." }, 502, request, env, true);
 
-      await fetch(`${env.SUPABASE_URL}/rest/v1/wallpaper_rights`, {
+      let posterHead = null;
+      if (session.poster_key && !existingWp) {
+        posterHead = await env.R2_BUCKET.head(session.poster_key);
+        if (!posterHead) {
+          return json({ error: "Uploaded video poster not found in storage. Upload poster before finalizing." }, 400, request, env, true);
+        }
+      }
+
+      const mediaType = ALLOWED_VIDEO_TYPES.has(session.expected_mime) ? "VIDEO" : "IMAGE";
+      const previewKey = mediaType === "VIDEO" ? (session.poster_key || null) : session.object_key;
+      let created = existingWp;
+
+      if (!created) {
+        const wpResp = await fetch(`${env.SUPABASE_URL}/rest/v1/community_wallpapers`, {
+          method: "POST",
+          headers: { ...serviceHeaders(env, authHeader), Prefer: "return=representation" },
+          body: JSON.stringify({
+            session_id: sessionId,
+            owner_id: user.id,
+            title,
+            description,
+            media_type: mediaType,
+            object_key: session.object_key,
+            preview_key: previewKey,
+            mime_type: session.expected_mime,
+            poster_mime: session.poster_mime || null,
+            poster_size_bytes: posterHead?.size ?? Number(session.poster_size_bytes || 0),
+            width,
+            height,
+            duration_ms: durationMs,
+            size_bytes: objHead.size,
+            category_id: categoryId,
+            tags,
+            visibility: "public",
+            moderation_status: "PENDING_REVIEW",
+          }),
+        });
+        if (!wpResp.ok) {
+          return json({ error: "Failed to save wallpaper metadata." }, 502, request, env, true);
+        }
+        const wpRows = await wpResp.json().catch(() => []);
+        created = Array.isArray(wpRows) ? wpRows[0] : null;
+        if (!created?.id) return json({ error: "Unexpected response creating wallpaper." }, 502, request, env, true);
+      }
+
+      // Persist rights & server-side terms record; if it fails, leave session retryable (do NOT mark FINALIZED)
+      const acceptedAtIso = new Date().toISOString();
+      const rightsResp = await fetch(`${env.SUPABASE_URL}/rest/v1/wallpaper_rights`, {
         method: "POST",
-        headers: serviceHeaders(env, authHeader),
+        headers: { ...serviceHeaders(env, authHeader), Prefer: "resolution=merge-duplicates" },
         body: JSON.stringify({
           wallpaper_id: created.id,
           declaration_version: RIGHTS_DECLARATION_VERSION,
+          terms_version: TERMS_VERSION,
+          terms_accepted_at: acceptedAtIso,
           license_name: licenseName,
           attribution_text: attribution || title,
         }),
       });
+      if (!rightsResp.ok && rightsResp.status !== 409) {
+        return json({ error: "Failed to record rights and terms declaration. Safe to retry finalize." }, 502, request, env, true);
+      }
 
-      await fetch(`${env.SUPABASE_URL}/rest/v1/upload_sessions?id=eq.${encodeURIComponent(sessionId)}`, {
+      await fetch(`${env.SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(user.id)}`, {
         method: "PATCH",
         headers: serviceHeaders(env, authHeader),
-        body: JSON.stringify({ status: "UPLOADED" }),
-      });
+        body: JSON.stringify({
+          terms_version: TERMS_VERSION,
+          terms_accepted_at: acceptedAtIso,
+        }),
+      }).catch(() => {});
 
+      const finalizePatch = await fetch(
+        `${env.SUPABASE_URL}/rest/v1/upload_sessions?id=eq.${encodeURIComponent(sessionId)}`,
+        {
+          method: "PATCH",
+          headers: serviceHeaders(env, authHeader),
+          body: JSON.stringify({ status: "FINALIZED" }),
+        },
+      );
+      if (!finalizePatch.ok) {
+        return json({ error: "Failed to mark upload session finalized. Safe to retry." }, 502, request, env, true);
+      }
+
+      const finalPreviewKey = created.preview_key || previewKey;
       return json({
         id: created.id,
-        moderationStatus: "PENDING_REVIEW",
-        previewUrl: buildMediaUrl(url, session.object_key),
-      }, 201, request, env, true);
+        moderationStatus: created.moderation_status || "PENDING_REVIEW",
+        previewUrl: finalPreviewKey ? buildMediaUrl(url, finalPreviewKey) : "",
+        recovered: Boolean(existingWp),
+      }, existingWp ? 200 : 201, request, env, true);
     }
 
-    // 10. Serve R2 media safely (public approved objects are cacheable; staging objects require owner/mod)
+    // 10. Serve R2 media safely (staging requires owner/mod; public verifies APPROVED + public in DB)
     if (path.startsWith("/api/media/") && method === "GET") {
       if (!env.R2_BUCKET) return json({ error: "Storage unavailable." }, 503, request, env);
       const rawKey = path.slice("/api/media/".length).split("/").map(decodeURIComponent).join("/");
@@ -542,6 +934,16 @@ export default {
             return json({ error: "Forbidden." }, 403, request, env, true);
           }
         }
+      } else if (rawKey.startsWith("public/")) {
+        const approval = await isPublicKeyApproved(rawKey, env);
+        if (!approval.ok) {
+          return json(
+            { error: approval.status === 503 ? "Media access check unavailable." : "Media not available." },
+            approval.status,
+            request,
+            env,
+          );
+        }
       }
 
       const obj = await env.R2_BUCKET.get(rawKey);
@@ -550,7 +952,7 @@ export default {
       headers.set("Content-Type", obj.httpMetadata?.contentType || "application/octet-stream");
       headers.set(
         "Cache-Control",
-        rawKey.startsWith("public/") ? "public, max-age=86400" : "private, max-age=300",
+        rawKey.startsWith("public/") ? "public, max-age=300" : "private, max-age=300",
       );
       return new Response(obj.body, { status: 200, headers });
     }
@@ -642,7 +1044,7 @@ export default {
       return json({ unblocked: true, blockedId }, 200, request, env, true);
     }
 
-    // 13. Moderation queue & auditable actions (moderator/admin ONLY)
+    // 13. Moderation queue & safely recoverable auditable actions (moderator/admin ONLY)
     if (path === "/api/moderation/queue" && method === "GET") {
       const user = await verifySupabaseUser(authHeader, env);
       if (!user?.id) return json({ error: "Authentication required." }, 401, request, env, true);
@@ -651,7 +1053,7 @@ export default {
         return json({ error: "Moderator privileges required." }, 403, request, env, true);
       }
       const resp = await fetch(
-        `${env.SUPABASE_URL}/rest/v1/community_wallpapers?moderation_status=eq.PENDING_REVIEW&select=id,owner_id,title,description,category_id,tags,media_type,object_key,preview_key,moderation_status,visibility,created_at,profiles(display_name),wallpaper_rights(license_name,declaration_version)&order=created_at.asc&limit=50`,
+        `${env.SUPABASE_URL}/rest/v1/community_wallpapers?moderation_status=eq.PENDING_REVIEW&select=id,owner_id,title,description,category_id,tags,media_type,object_key,preview_key,moderation_status,visibility,created_at,profiles(display_name),wallpaper_rights(license_name,declaration_version,terms_version)&order=created_at.asc&limit=50`,
         { headers: serviceHeaders(env, authHeader) },
       );
       if (!resp.ok) return json({ error: "Failed to load moderation queue." }, 502, request, env, true);
@@ -665,7 +1067,9 @@ export default {
         category_id: row.category_id,
         tags: Array.isArray(row.tags) ? row.tags : [],
         media_type: row.media_type,
-        preview_url: buildMediaUrl(url, row.preview_key || row.object_key),
+        preview_url: row.preview_key
+          ? buildMediaUrl(url, row.preview_key)
+          : (row.media_type === "IMAGE" ? buildMediaUrl(url, row.object_key) : ""),
         moderation_status: row.moderation_status,
         visibility: row.visibility,
         likes_count: 0,
@@ -701,39 +1105,78 @@ export default {
       if (!newStatus) return json({ error: "Invalid moderation action." }, 400, request, env, true);
 
       const lookupResp = await fetch(
-        `${env.SUPABASE_URL}/rest/v1/community_wallpapers?id=eq.${encodeURIComponent(targetId)}&select=id,object_key,preview_key,moderation_status&limit=1`,
+        `${env.SUPABASE_URL}/rest/v1/community_wallpapers?id=eq.${encodeURIComponent(targetId)}&select=id,object_key,preview_key,moderation_status,visibility&limit=1`,
         { headers: serviceHeaders(env, authHeader) },
       );
+      if (!lookupResp.ok) return json({ error: "Failed to load target wallpaper." }, 502, request, env, true);
       const rows = await lookupResp.json().catch(() => []);
       const row = Array.isArray(rows) ? rows[0] : null;
       if (!row) return json({ error: "Target wallpaper not found." }, 404, request, env, true);
 
       let nextObjectKey = row.object_key;
-      let nextPreviewKey = row.preview_key || row.object_key;
+      let nextPreviewKey = row.preview_key;
+      let nextVisibility = row.visibility || "public";
+      const stagedToDeleteAfterPatch = [];
+      const copiedToRollbackOnFailure = [];
 
-      // Promote approved object from staging/ to public/; delete rejected/removed object from R2
       if (env.R2_BUCKET && row.object_key) {
-        if (newStatus === "APPROVED" && row.object_key.startsWith("staging/")) {
-          const obj = await env.R2_BUCKET.get(row.object_key);
-          if (!obj) return json({ error: "Staged R2 object missing; cannot approve." }, 409, request, env, true);
-          const publicKey = `public/${row.object_key.slice("staging/".length)}`;
-          await env.R2_BUCKET.put(publicKey, obj.body, {
-            httpMetadata: {
-              contentType: obj.httpMetadata?.contentType || "application/octet-stream",
-              cacheControl: "public, max-age=86400",
-            },
-          });
-          await env.R2_BUCKET.delete(row.object_key).catch(() => {});
-          nextObjectKey = publicKey;
-          nextPreviewKey = publicKey;
+        if (newStatus === "APPROVED") {
+          nextVisibility = "public";
+          if (row.object_key.startsWith("staging/")) {
+            const publicKey = `public/${row.object_key.slice("staging/".length)}`;
+            const copied = await copyR2Object(env.R2_BUCKET, row.object_key, publicKey, "public, max-age=300");
+            if (!copied) return json({ error: "Staged R2 object missing; cannot approve." }, 409, request, env, true);
+            copiedToRollbackOnFailure.push(publicKey);
+            stagedToDeleteAfterPatch.push(row.object_key);
+            nextObjectKey = publicKey;
+          }
+          if (row.preview_key && row.preview_key !== row.object_key && row.preview_key.startsWith("staging/")) {
+            const publicPreviewKey = `public/${row.preview_key.slice("staging/".length)}`;
+            const copiedPoster = await copyR2Object(env.R2_BUCKET, row.preview_key, publicPreviewKey, "public, max-age=300");
+            if (!copiedPoster) {
+              for (const k of copiedToRollbackOnFailure) await env.R2_BUCKET.delete(k).catch(() => {});
+              return json({ error: "Staged video poster missing; cannot approve." }, 409, request, env, true);
+            }
+            copiedToRollbackOnFailure.push(publicPreviewKey);
+            stagedToDeleteAfterPatch.push(row.preview_key);
+            nextPreviewKey = publicPreviewKey;
+          } else if (row.preview_key === row.object_key) {
+            nextPreviewKey = nextObjectKey;
+          }
+        } else if (newStatus === "HIDDEN") {
+          nextVisibility = "private";
+          if (row.object_key.startsWith("public/")) {
+            const stagingKey = `staging/${row.object_key.slice("public/".length)}`;
+            const copied = await copyR2Object(env.R2_BUCKET, row.object_key, stagingKey, "private, max-age=300");
+            if (copied) {
+              copiedToRollbackOnFailure.push(stagingKey);
+              stagedToDeleteAfterPatch.push(row.object_key);
+              nextObjectKey = stagingKey;
+            }
+          }
+          if (row.preview_key && row.preview_key !== row.object_key && row.preview_key.startsWith("public/")) {
+            const stagingPreview = `staging/${row.preview_key.slice("public/".length)}`;
+            const copiedPoster = await copyR2Object(env.R2_BUCKET, row.preview_key, stagingPreview, "private, max-age=300");
+            if (copiedPoster) {
+              copiedToRollbackOnFailure.push(stagingPreview);
+              stagedToDeleteAfterPatch.push(row.preview_key);
+              nextPreviewKey = stagingPreview;
+            }
+          } else if (row.preview_key === row.object_key) {
+            nextPreviewKey = nextObjectKey;
+          }
         } else if (newStatus === "REJECTED" || newStatus === "REMOVED") {
-          await env.R2_BUCKET.delete(row.object_key).catch(() => {});
+          nextVisibility = "private";
+          stagedToDeleteAfterPatch.push(row.object_key);
           if (row.preview_key && row.preview_key !== row.object_key) {
-            await env.R2_BUCKET.delete(row.preview_key).catch(() => {});
+            stagedToDeleteAfterPatch.push(row.preview_key);
           }
         }
+      } else if (newStatus === "HIDDEN" || newStatus === "REJECTED" || newStatus === "REMOVED") {
+        nextVisibility = "private";
       }
 
+      // Persist DB status change FIRST before deleting any source/public R2 object
       const patchResp = await fetch(
         `${env.SUPABASE_URL}/rest/v1/community_wallpapers?id=eq.${encodeURIComponent(targetId)}`,
         {
@@ -741,14 +1184,29 @@ export default {
           headers: serviceHeaders(env, authHeader),
           body: JSON.stringify({
             moderation_status: newStatus,
+            visibility: nextVisibility,
             object_key: nextObjectKey,
             preview_key: nextPreviewKey,
           }),
         },
       );
-      if (!patchResp.ok) return json({ error: "Failed to update moderation status." }, 502, request, env, true);
+      if (!patchResp.ok) {
+        if (env.R2_BUCKET) {
+          for (const k of copiedToRollbackOnFailure) {
+            await env.R2_BUCKET.delete(k).catch(() => {});
+          }
+        }
+        return json({ error: "Failed to update moderation status. No source media was deleted." }, 502, request, env, true);
+      }
 
-      await fetch(`${env.SUPABASE_URL}/rest/v1/moderation_actions`, {
+      // Safe cleanup AFTER DB status committed
+      if (env.R2_BUCKET) {
+        for (const k of stagedToDeleteAfterPatch) {
+          await env.R2_BUCKET.delete(k).catch(() => {});
+        }
+      }
+
+      const auditResp = await fetch(`${env.SUPABASE_URL}/rest/v1/moderation_actions`, {
         method: "POST",
         headers: serviceHeaders(env, authHeader),
         body: JSON.stringify({
@@ -761,7 +1219,13 @@ export default {
         }),
       });
 
-      return json({ id: targetId, previousStatus: row.moderation_status, newStatus }, 200, request, env, true);
+      return json({
+        id: targetId,
+        previousStatus: row.moderation_status,
+        newStatus,
+        visibility: nextVisibility,
+        auditRecorded: auditResp.ok,
+      }, 200, request, env, true);
     }
 
     return json({ error: "Not found" }, 404, request, env);

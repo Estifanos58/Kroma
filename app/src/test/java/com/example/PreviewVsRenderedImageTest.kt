@@ -6,7 +6,9 @@ import androidx.exifinterface.media.ExifInterface
 import com.example.domain.policy.WallpaperCropMath
 import com.example.domain.policy.WallpaperCropSpec
 import com.example.platform.wallpaper.WallpaperApplyManager
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -60,7 +62,6 @@ class PreviewVsRenderedImageTest {
         assertEquals(Color.GREEN, rightOut.getPixel(100, 100))
         assertEquals(Color.YELLOW, rightOut.getPixel(100, 300))
 
-        // Confirm crop rect reported by shared math matches the left/right edges
         val rectLeft = WallpaperCropMath.computeSourceCropRect(800, 400, leftSpec)
         val rectRight = WallpaperCropMath.computeSourceCropRect(800, 400, rightSpec)
         assertEquals(0, rectLeft.left)
@@ -103,6 +104,45 @@ class PreviewVsRenderedImageTest {
     }
 
     @Test
+    fun ensureUprightKeepingOriginal_preservesOriginalBytesAndSkipsRecompressionWhenNormal() {
+        val normalFile = File.createTempFile("kroma_exif_normal_", ".jpg")
+        val rotatedFile = File.createTempFile("kroma_exif_rot_", ".jpg")
+        val normalOrig = WallpaperApplyManager.originalSiblingFileFor(normalFile)
+        val rotatedOrig = WallpaperApplyManager.originalSiblingFileFor(rotatedFile)
+        try {
+            val raw = Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
+            FileOutputStream(normalFile).use { raw.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+            FileOutputStream(rotatedFile).use { raw.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+            raw.recycle()
+
+            val normalBytesBefore = normalFile.readBytes()
+            val normalSize = WallpaperApplyManager.ensureUprightKeepingOriginal(normalFile, "image/jpeg").getOrThrow()
+            assertEquals(400 to 200, normalSize)
+            assertFalse(normalOrig.exists())
+            assertArrayEquals(normalBytesBefore, normalFile.readBytes())
+
+            ExifInterface(rotatedFile).apply {
+                setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_ROTATE_90.toString())
+                saveAttributes()
+            }
+            val rotatedBytesBefore = rotatedFile.readBytes()
+
+            val uprightSize = WallpaperApplyManager.ensureUprightKeepingOriginal(rotatedFile, "image/jpeg").getOrThrow()
+            assertEquals(200 to 400, uprightSize)
+            assertTrue(rotatedOrig.exists())
+            assertArrayEquals(rotatedBytesBefore, rotatedOrig.readBytes())
+
+            val origOrientation = ExifInterface(rotatedOrig).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            val uprightOrientation = ExifInterface(rotatedFile).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            assertEquals(ExifInterface.ORIENTATION_ROTATE_90, origOrientation)
+            assertEquals(ExifInterface.ORIENTATION_NORMAL, uprightOrientation)
+        } finally {
+            WallpaperApplyManager.deleteManagedFileAndOriginal(normalFile.absolutePath)
+            WallpaperApplyManager.deleteManagedFileAndOriginal(rotatedFile.absolutePath)
+        }
+    }
+
+    @Test
     fun normalizeImageOrientationInPlace_rotatesExif90AndClearsTag() {
         val tempFile = File.createTempFile("kroma_exif_test_", ".jpg")
         try {
@@ -130,5 +170,47 @@ class PreviewVsRenderedImageTest {
         } finally {
             tempFile.delete()
         }
+    }
+
+    @Test
+    fun renderExactCropBitmap_appliesDimmingScrimAndSoftBlurDeterministically() {
+        val white = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        val clamped = WallpaperCropSpec(dimAmount = 2f, blurAmount = -1f).clamped()
+        assertEquals(WallpaperCropMath.MAX_DIM_AMOUNT, clamped.dimAmount, 0.0001f)
+        assertEquals(0f, clamped.blurAmount, 0.0001f)
+
+        val dimSpec = WallpaperCropSpec(
+            targetWidthPx = 200,
+            targetHeightPx = 200,
+            dimAmount = 0.5f,
+            blurAmount = 0f,
+        )
+        val dimmed = WallpaperApplyManager.renderExactCropBitmap(white, dimSpec).getOrThrow()
+        val px = dimmed.getPixel(100, 100)
+        // 50% black scrim over pure white (255) yields ~127-128 per channel
+        assertTrue("Expected dimmed red ~128, got ${Color.red(px)}", Color.red(px) in 120..136)
+        assertTrue("Expected dimmed green ~128, got ${Color.green(px)}", Color.green(px) in 120..136)
+        assertTrue("Expected dimmed blue ~128, got ${Color.blue(px)}", Color.blue(px) in 120..136)
+        dimmed.recycle()
+        white.recycle()
+
+        // Split black/white bitmap: blur must soften the hard edge into mid-gray
+        val split = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 200) {
+            for (x in 0 until 200) {
+                split.setPixel(x, y, if (x < 100) Color.BLACK else Color.WHITE)
+            }
+        }
+        val blurSpec = WallpaperCropSpec(
+            targetWidthPx = 200,
+            targetHeightPx = 200,
+            dimAmount = 0f,
+            blurAmount = 0.8f,
+        )
+        val blurred = WallpaperApplyManager.renderExactCropBitmap(split, blurSpec).getOrThrow()
+        val edgeGray = Color.red(blurred.getPixel(100, 100))
+        assertTrue("Expected soft mid-gray edge pixel after blur, got $edgeGray", edgeGray in 40..215)
+        blurred.recycle()
+        split.recycle()
     }
 }

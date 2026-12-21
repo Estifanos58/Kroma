@@ -350,11 +350,19 @@ fun LibraryScreen(
                                 }
                             }
                         }
+                        item {
+                            Text(
+                                text = "Metadata-only backup: exports album names, item order, and favorites. Image/video files stay on device and are not embedded.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                        }
                         if (collections.isEmpty()) {
                             item {
                                 EmptyGalleryState(
                                     title = "No private collections",
-                                    subtitle = "Organize wallpapers into albums. Export or restore full v2 JSON backups safely without overwriting existing data.",
+                                    subtitle = "Organize wallpapers into albums. Restoring a metadata-only JSON backup merges existing data safely and skips missing media references.",
                                 )
                             }
                         } else {

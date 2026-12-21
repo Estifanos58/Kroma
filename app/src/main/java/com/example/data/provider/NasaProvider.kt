@@ -56,12 +56,15 @@ data class NasaAssetCollection(val items: List<NasaAssetItem> = emptyList())
 data class NasaAssetItem(val href: String = "")
 
 /**
- * Item-level NASA media rights evaluator.
+ * Conservative item-level NASA media rights evaluator.
  * NASA generally places NASA-created works in the public domain, EXCEPT for:
  * - Third-party copyrighted works, wire agencies, and "All rights reserved" credits.
- * - Non-commercial (NC) or No-derivatives (ND) partner licenses.
- * - Partner agency credits (e.g., ESA, CSA, JAXA, STScI) which require attribution and must NOT
- *   be mislabeled as unconditional U.S. Gov Public Domain.
+ * - Non-commercial (NC), No-derivatives (ND), or APOD items.
+ * - Partner/external agency credits (e.g., ESA, CSA, JAXA, STScI, ESO, SpaceX, etc.) which carry
+ *   individual agency terms and must NOT be automatically treated as CC BY or Public Domain.
+ * - Explicit "Credit:"/"Image Credit:"/"Photo Credit:" lines naming non-NASA sources, or
+ *   uncertain/undetermined rights wording.
+ * - NASA logos, meatball/worm marks, seals, emblems, and mission patches.
  */
 object NasaRightsEvaluator {
 
@@ -93,27 +96,36 @@ object NasaRightsEvaluator {
         "editorial use only",
         "apod",
         "astronomy picture of the day",
+        "rights restricted",
+        "rights undetermined",
+        "rights unknown",
+        "unknown copyright",
+        "copyright status unknown",
+        "license unknown",
+        "unverified rights",
+        "not public domain",
+        "artist's impression courtesy",
+        "press release photo by",
     )
 
-    private val externalAgencyAttributionTerms = listOf(
-        "esa/",
-        "esa ",
-        "european space agency",
-        "jaxa",
-        "csa",
-        "canadian space agency",
-        "stsci",
-        "eso/",
-        "cnes",
-        "dlr",
-        "roscosmos",
-        "isro",
-        "ariane",
-        "spacex",
-        "boeing",
-        "lockheed",
-        "northrop",
+    private val externalAgencyWordRegex = Regex(
+        """\b(?:esa|jaxa|csa|stsci|eso|cnes|dlr|roscosmos|isro|ariane|spacex|boeing|lockheed|northrop|maxar|noao|nrao|uksa|asi|mit)\b""",
     )
+
+    private val externalAgencyPhraseTerms = listOf(
+        "european space agency",
+        "canadian space agency",
+        "european southern observatory",
+        "blue origin",
+        "united launch alliance",
+        "planet labs",
+        "university of ",
+        "harvard-smithsonian",
+        "national optical",
+        "alma (",
+    )
+
+    private val externalAgencyUlaRegex = Regex("""\bula\b""")
 
     private val logoOrInsigniaTerms = listOf(
         "nasa logo",
@@ -125,60 +137,71 @@ object NasaRightsEvaluator {
         "emblem",
     )
 
+    private val explicitCreditRegex = Regex("""(?:image|photo|video|picture)?\s*credit\s*:\s*([^\n.;]{2,80})""")
+
     fun evaluate(meta: NasaDataDto, creator: String): LicenseInfo? {
+        val cleanDescription = LicensePolicy.stripHtml(meta.description)
         val combinedText = listOfNotNull(
             meta.title,
-            LicensePolicy.stripHtml(meta.description),
+            cleanDescription,
             meta.photographer,
             meta.secondaryCreator,
             meta.center,
             meta.keywords?.joinToString(" "),
         ).joinToString(" ").lowercase(Locale.US)
 
-        // Exclude explicit third-party copyright, wire-service, NC, or ND restrictions
+        // Exclude explicit third-party copyright, wire-service, NC, ND, or uncertain-rights notices
         if (restrictedTerms.any { combinedText.contains(it) }) {
             return null
         }
 
-        // Check for identifiable NASA insignia / logos (cannot be redistributed freely as generic brands)
-        val hasLogoNotice = logoOrInsigniaTerms.any { combinedText.contains(it) }
-        if (hasLogoNotice) {
+        // Exclude identifiable NASA insignia / logos
+        if (logoOrInsigniaTerms.any { combinedText.contains(it) }) {
             return null
         }
 
-        val hasPartnerAgency = externalAgencyAttributionTerms.any { combinedText.contains(it) }
+        // Conservatively exclude partner/external agency credits instead of assuming CC BY permission
+        if (externalAgencyWordRegex.containsMatchIn(combinedText) ||
+            externalAgencyUlaRegex.containsMatchIn(combinedText) ||
+            externalAgencyPhraseTerms.any { combinedText.contains(it) }
+        ) {
+            return null
+        }
+
+        // Exclude explicit creator/credit lines that do not clearly originate from NASA
+        val creditMatches = explicitCreditRegex.findAll(combinedText).toList()
+        if (creditMatches.any { match ->
+                val value = match.groupValues[1].trim()
+                !value.startsWith("nasa") && !value.startsWith("jpl-caltech")
+            }
+        ) {
+            return null
+        }
+
+        val normalizedCreator = creator.lowercase(Locale.US).trim()
+        val hasVerifiedNasaOrigin = normalizedCreator.startsWith("nasa") ||
+            !meta.center.isNullOrBlank() ||
+            combinedText.contains("nasa ")
+        if (!hasVerifiedNasaOrigin) {
+            return null
+        }
+
         val safeTitle = meta.title?.takeIf { it.isNotBlank() }?.trim() ?: meta.nasaId
         val attribution = "Credit: $creator — \"$safeTitle\" (NASA Image & Video Library)"
 
-        return if (hasPartnerAgency) {
-            LicenseInfo(
-                licenseId = "by",
-                licenseName = "Partner Attribution Required",
-                licenseUri = "https://www.nasa.gov/nasa-brand-center/images-and-media/",
-                rightsStatement = "Joint/partner agency credit detected. Retain attribution and do not imply agency endorsement.",
-                attributionText = attribution,
-                isDownloadAllowed = true,
-                isEditableAllowed = true,
-                isRedistributionAllowed = true,
-                isAttributionRequired = true,
-                isShareAlike = false,
-                isNoDerivatives = false,
-            )
-        } else {
-            LicenseInfo(
-                licenseId = "pdm",
-                licenseName = "NASA Public Domain",
-                licenseUri = "https://www.nasa.gov/nasa-brand-center/images-and-media/",
-                rightsStatement = "Generally not subject to copyright in the U.S. Non-endorsement rules apply; verify individual source page before commercial redistribution.",
-                attributionText = attribution,
-                isDownloadAllowed = true,
-                isEditableAllowed = true,
-                isRedistributionAllowed = true,
-                isAttributionRequired = true,
-                isShareAlike = false,
-                isNoDerivatives = false,
-            )
-        }
+        return LicenseInfo(
+            licenseId = "pdm",
+            licenseName = "NASA Public Domain",
+            licenseUri = "https://www.nasa.gov/nasa-brand-center/images-and-media/",
+            rightsStatement = "NASA-originated media with no detected third-party or partner restrictions. Non-endorsement rules apply; verify source page before commercial redistribution.",
+            attributionText = attribution,
+            isDownloadAllowed = true,
+            isEditableAllowed = true,
+            isRedistributionAllowed = true,
+            isAttributionRequired = true,
+            isShareAlike = false,
+            isNoDerivatives = false,
+        )
     }
 }
 

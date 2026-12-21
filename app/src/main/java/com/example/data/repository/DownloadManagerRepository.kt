@@ -12,6 +12,7 @@ import com.example.domain.model.DownloadState
 import com.example.domain.model.MediaType
 import com.example.domain.model.Wallpaper
 import com.example.domain.policy.LicensePolicy
+import com.example.domain.policy.MediaPolicy
 import com.example.platform.media.DominantColorExtractor
 import com.example.platform.media.MediaInspectorAndImporter
 import com.example.platform.wallpaper.WallpaperApplyManager
@@ -119,8 +120,18 @@ class DownloadManagerRepository(
                     return@withContext Result.failure(IllegalStateException("HTTP ${response.code}"))
                 }
 
+                val maxDownloadBytes = if (wallpaper.mediaType == MediaType.VIDEO) {
+                    MediaPolicy.DEFAULT_MAX_VIDEO_BYTES
+                } else {
+                    MediaPolicy.DEFAULT_MAX_IMAGE_BYTES * 2
+                }
                 val body = response.body ?: return@withContext Result.failure(IllegalStateException("Empty response body"))
                 val total = body.contentLength().takeIf { it > 0 } ?: wallpaper.fileSizeBytes
+                if (total > maxDownloadBytes) {
+                    throw IllegalArgumentException(
+                        "Remote file exceeds the ${maxDownloadBytes / (1024L * 1024L)} MB safety limit.",
+                    )
+                }
                 var copied = 0L
                 var lastPct = -1
 
@@ -130,8 +141,13 @@ class DownloadManagerRepository(
                         while (true) {
                             val read = input.read(buffer)
                             if (read == -1) break
-                            output.write(buffer, 0, read)
                             copied += read
+                            if (copied > maxDownloadBytes) {
+                                throw IllegalArgumentException(
+                                    "Download exceeded the ${maxDownloadBytes / (1024L * 1024L)} MB safety limit.",
+                                )
+                            }
+                            output.write(buffer, 0, read)
                             val pct = if (total > 0) ((copied * 100L) / total).toInt().coerceIn(0, 100) else 0
                             if (pct >= lastPct + 5 || pct == 100) {
                                 lastPct = pct
@@ -161,7 +177,7 @@ class DownloadManagerRepository(
                     tempFile.delete()
                 }
 
-                // Canonical post-download normalization: EXIF upright images + dominant color + video poster
+                // Canonical post-download normalization: keep untouched original if EXIF rotation needed
                 var finalW = wallpaper.width
                 var finalH = wallpaper.height
                 var dominantColor = wallpaper.dominantColor
@@ -171,7 +187,7 @@ class DownloadManagerRepository(
                         dominantColor = DominantColorExtractor.extractFromFile(posterFile) ?: dominantColor
                     }
                 } else {
-                    val normRes = WallpaperApplyManager.normalizeImageOrientationInPlace(destFile, wallpaper.mimeType)
+                    val normRes = WallpaperApplyManager.ensureUprightKeepingOriginal(destFile, wallpaper.mimeType)
                     if (normRes.isSuccess) {
                         val (nw, nh) = normRes.getOrThrow()
                         finalW = nw
@@ -263,7 +279,7 @@ class DownloadManagerRepository(
 
     suspend fun removeDownload(record: DownloadRecord, deleteFile: Boolean = true) {
         if (deleteFile) {
-            runCatching { File(record.destinationPath).delete() }
+            WallpaperApplyManager.deleteManagedFileAndOriginal(record.destinationPath)
             runCatching { MediaInspectorAndImporter.posterFileFor(context, record.mediaId).delete() }
             wallpaperDao.updateLocalPath(record.mediaId, null)
         }

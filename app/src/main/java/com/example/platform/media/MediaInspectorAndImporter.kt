@@ -127,19 +127,27 @@ class MediaInspectorAndImporter(private val context: Context) {
             else -> if (isVideo) "mp4" else "jpg"
         }
 
+        val maxBytes = if (isVideo) {
+            MediaPolicy.DEFAULT_MAX_VIDEO_BYTES
+        } else {
+            MediaPolicy.DEFAULT_MAX_IMAGE_BYTES * 2
+        }
+
         val id = "local:${UUID.randomUUID()}"
         val importsDir = File(context.filesDir, "imports").apply { mkdirs() }
         val destFile = File(importsDir, "${id.replace(':', '_')}.$ext")
 
-        try {
+        val copiedResult = try {
             resolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(destFile).use { output ->
-                    input.copyTo(output, bufferSize = 16 * 1024)
-                }
+                copyStreamWithByteLimit(input, destFile, maxBytes)
             } ?: return@withContext ImportResult.Rejected("Unable to read selected file.")
         } catch (e: Exception) {
             destFile.delete()
             return@withContext ImportResult.Rejected("Failed to copy media into private storage: ${e.message}")
+        }
+        val copiedBytes = copiedResult.getOrElse { err ->
+            destFile.delete()
+            return@withContext ImportResult.Rejected(err.message ?: "File exceeds maximum allowed size.")
         }
 
         var warning = validation.warningMessage
@@ -156,7 +164,8 @@ class MediaInspectorAndImporter(private val context: Context) {
                 warning = listOfNotNull(warning, "Could not generate video poster preview.").joinToString(" ")
             }
         } else {
-            val normRes = WallpaperApplyManager.normalizeImageOrientationInPlace(destFile, mime)
+            // Keeps untouched byte-for-byte original when EXIF rotation requires a derivative copy
+            val normRes = WallpaperApplyManager.ensureUprightKeepingOriginal(destFile, mime)
             if (normRes.isSuccess) {
                 val (nw, nh) = normRes.getOrThrow()
                 width = nw
@@ -167,7 +176,7 @@ class MediaInspectorAndImporter(private val context: Context) {
             dominantColorHex = DominantColorExtractor.extractFromFile(destFile)
         }
 
-        val actualSize = destFile.length().coerceAtLeast(sizeBytes)
+        val actualSize = destFile.length().coerceAtLeast(copiedBytes)
         val now = System.currentTimeMillis()
         val entity = LocalMediaEntity(
             id = id,
@@ -193,6 +202,44 @@ class MediaInspectorAndImporter(private val context: Context) {
     }
 
     companion object {
+        /**
+         * Copies [input] into [destFile] while counting every streamed byte and aborting immediately
+         * if [maxBytes] is exceeded — never relies on untrusted ContentProvider cursor SIZE values.
+         */
+        fun copyStreamWithByteLimit(
+            input: java.io.InputStream,
+            destFile: File,
+            maxBytes: Long,
+        ): Result<Long> {
+            destFile.parentFile?.mkdirs()
+            var total = 0L
+            val buffer = ByteArray(16 * 1024)
+            return try {
+                FileOutputStream(destFile).use { output ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        total += read
+                        if (total > maxBytes) {
+                            throw IllegalArgumentException(
+                                "File exceeds the ${maxBytes / (1024L * 1024L)} MB safety limit.",
+                            )
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                }
+                if (total <= 0L) {
+                    destFile.delete()
+                    Result.failure(IllegalArgumentException("Selected file is empty."))
+                } else {
+                    Result.success(total)
+                }
+            } catch (e: Exception) {
+                destFile.delete()
+                Result.failure(e)
+            }
+        }
+
         fun posterFileFor(context: Context, mediaId: String): File {
             val dir = File(context.filesDir, "posters").apply { mkdirs() }
             val safe = mediaId.replace(Regex("[^a-zA-Z0-9_-]"), "_")

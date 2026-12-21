@@ -15,7 +15,7 @@ class NasaRightsValidationTest {
         val dto = NasaDataDto(
             nasaId = "GSFC_2026_001",
             title = "Carina Nebula Deep Field",
-            description = "Infrared capture of star formation region by NASA Goddard Space Flight Center.",
+            description = "Infrared capture of star formation region by NASA Goddard Space Flight Center. Image Credit: NASA/JPL-Caltech.",
             center = "GSFC",
             keywords = listOf("nebula", "stars", "space"),
         )
@@ -36,6 +36,7 @@ class NasaRightsValidationTest {
             NasaDataDto(nasaId = "5", title = "APOD Feature", description = "Astronomy Picture of the Day courtesy of external observer."),
             NasaDataDto(nasaId = "6", title = "Official NASA Logo", description = "High resolution NASA meatball vector."),
             NasaDataDto(nasaId = "7", title = "Artemis Mission Patch", description = "Official mission emblem and insignia."),
+            NasaDataDto(nasaId = "8", title = "Survey", description = "NASA asset with rights undetermined pending review."),
         )
         samples.forEach { dto ->
             assertNull("Expected exclusion for '${dto.title}'", NasaRightsEvaluator.evaluate(dto, "NASA"))
@@ -43,16 +44,19 @@ class NasaRightsValidationTest {
     }
 
     @Test
-    fun partnerAgencyItems_requireAttributionInsteadOfUnconditionalPdm() {
-        val esa = NasaDataDto(
-            nasaId = "PIA999",
-            title = "Pillars of Creation",
-            description = "Captured jointly with ESA/Hubble and STScI.",
+    fun partnerAgencyAndExternalCreditItems_areConservativelyExcluded() {
+        val samples = listOf(
+            NasaDataDto(nasaId = "PIA999", title = "Pillars of Creation", description = "Captured jointly with ESA/Hubble and STScI."),
+            NasaDataDto(nasaId = "JAXA01", title = "Lunar Orbit", description = "Provided by JAXA mission team."),
+            NasaDataDto(nasaId = "SPX01", title = "Crew Dragon", description = "SpaceX launch pad photograph."),
+            NasaDataDto(nasaId = "EXT01", title = "Galaxy", description = "Image Credit: Jane Doe Observatory."),
+            NasaDataDto(nasaId = "UNK01", title = "Horizon", description = "Space photograph without agency center metadata."),
         )
-        val license = NasaRightsEvaluator.evaluate(esa, "NASA/ESA")
-        assertNotNull(license)
-        assertEquals("by", license!!.licenseId)
-        assertTrue(license.licenseName.contains("Partner", ignoreCase = true))
-        assertTrue(license.isAttributionRequired)
+        samples.forEach { dto ->
+            assertNull(
+                "Expected conservative exclusion for partner/external item '${dto.title}'",
+                NasaRightsEvaluator.evaluate(dto, if (dto.nasaId == "UNK01") "Unknown" else "NASA"),
+            )
+        }
     }
 }

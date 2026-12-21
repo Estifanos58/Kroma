@@ -1,15 +1,20 @@
 package com.example.ui.components
 
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +40,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -43,13 +49,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.domain.model.MediaType
 import com.example.domain.model.SourceBadge
@@ -66,27 +75,59 @@ fun WallpaperGridCard(
     modifier: Modifier = Modifier,
     aspectRatio: Float = 0.68f,
 ) {
+    val context = LocalContext.current
     val model: Any = wallpaper.localFilePath?.takeIf { File(it).exists() }?.let { File(it) }
         ?: wallpaper.thumbnailUri
     val isAmoled = remember(wallpaper.id, wallpaper.categoryIds, wallpaper.dominantColor, wallpaper.title) {
         RotationLogic.isAmoledCandidate(wallpaper)
     }
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(22.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val cardScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.965f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+        label = "card_press_scale",
+    )
+    val favScale by animateFloatAsState(
+        targetValue = if (isFavorite) 1.12f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "card_fav_scale",
+    )
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(aspectRatio)
+            .graphicsLayer {
+                scaleX = cardScale
+                scaleY = cardScale
+            }
             .clip(shape)
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(color = MaterialTheme.colorScheme.primary),
+                onClick = onClick,
+            )
             .testTag("wallpaper_card_${wallpaper.providerId}"),
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(0.65.dp, Color.White.copy(alpha = 0.09f)),
+        border = BorderStroke(
+            0.75.dp,
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.16f),
+                    Color.White.copy(alpha = 0.05f),
+                ),
+            ),
+        ),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             AsyncImage(
-                model = model,
+                model = ImageRequest.Builder(context)
+                    .data(model)
+                    .crossfade(280)
+                    .build(),
                 contentDescription = wallpaper.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -190,6 +231,10 @@ fun WallpaperGridCard(
                 iconSize = 17.dp,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
+                    .graphicsLayer {
+                        scaleX = favScale
+                        scaleY = favScale
+                    }
                     .testTag("favorite_toggle_button"),
             )
 

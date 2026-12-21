@@ -1,6 +1,12 @@
 package com.example.feature.detail
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,16 +15,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -29,8 +37,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,11 +54,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.WallpaperTarget
 import com.example.domain.policy.CropPreset
+import com.example.domain.policy.WallpaperCropMath
+import kotlin.math.roundToInt
 
 @Composable
 internal fun FitPreviewBottomDock(
     cropPreset: CropPreset,
     zoom: Float,
+    dimAmount: Float,
+    blurAmount: Float,
+    showReadabilityPanel: Boolean,
     overlayMode: Int,
     target: WallpaperTarget,
     isResolvingCanonicalFile: Boolean,
@@ -56,10 +72,15 @@ internal fun FitPreviewBottomDock(
     statusMessage: String?,
     onSelectPreset: (CropPreset) -> Unit,
     onSelectZoom: (Float) -> Unit,
+    onToggleReadabilityPanel: () -> Unit,
+    onDimChange: (Float) -> Unit,
+    onBlurChange: (Float) -> Unit,
     onReset: () -> Unit,
     onSelectOverlayMode: (Int) -> Unit,
     onSelectTarget: (WallpaperTarget) -> Unit,
     onConfirm: () -> Unit,
+    canConfirm: Boolean = true,
+    downloadError: String? = null,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -75,6 +96,7 @@ internal fun FitPreviewBottomDock(
                 .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (canConfirm) {
             if (isUpscaledWarning && !isResolvingCanonicalFile) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -170,6 +192,56 @@ internal fun FitPreviewBottomDock(
                             )
                         }
                     }
+                    val hasEffects = dimAmount > 0.005f || blurAmount > 0.005f
+                    Surface(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(enabled = !isApplying, onClick = onToggleReadabilityPanel)
+                            .semantics { contentDescription = "Toggle dim and blur controls" }
+                            .testTag("fit_readability_toggle"),
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (showReadabilityPanel || hasEffects) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                        } else {
+                            Color.White.copy(alpha = 0.08f)
+                        },
+                        border = BorderStroke(
+                            0.6.dp,
+                            if (showReadabilityPanel || hasEffects) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                Color.White.copy(alpha = 0.14f)
+                            },
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.BlurOn,
+                                contentDescription = null,
+                                tint = if (showReadabilityPanel || hasEffects) MaterialTheme.colorScheme.primary else Color.White,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = "Tune",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (showReadabilityPanel || hasEffects) MaterialTheme.colorScheme.primary else Color.White,
+                            )
+                            if (hasEffects) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                        .testTag("fit_readability_badge"),
+                                )
+                            }
+                        }
+                    }
                     Surface(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -188,6 +260,106 @@ internal fun FitPreviewBottomDock(
                             modifier = Modifier
                                 .padding(horizontal = 9.dp, vertical = 6.dp)
                                 .size(17.dp),
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showReadabilityPanel,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.White.copy(alpha = 0.05f),
+                    border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.10f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DarkMode,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = "Dim for Readability",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                )
+                            }
+                            Text(
+                                text = "${(dimAmount * 100f).roundToInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Slider(
+                            value = dimAmount,
+                            onValueChange = { onDimChange(it.coerceIn(0f, WallpaperCropMath.MAX_DIM_AMOUNT)) },
+                            valueRange = 0f..WallpaperCropMath.MAX_DIM_AMOUNT,
+                            enabled = !isApplying,
+                            colors = SliderDefaults.colors(
+                                thumbColor = MaterialTheme.colorScheme.primary,
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.18f),
+                            ),
+                            modifier = Modifier.testTag("fit_dim_slider"),
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.BlurOn,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = "Soft Blur",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                )
+                            }
+                            Text(
+                                text = "${(blurAmount * 100f).roundToInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Slider(
+                            value = blurAmount,
+                            onValueChange = { onBlurChange(it.coerceIn(0f, 1f)) },
+                            valueRange = 0f..1f,
+                            enabled = !isApplying,
+                            colors = SliderDefaults.colors(
+                                thumbColor = MaterialTheme.colorScheme.primary,
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.18f),
+                            ),
+                            modifier = Modifier.testTag("fit_blur_slider"),
                         )
                     }
                 }
@@ -281,8 +453,15 @@ internal fun FitPreviewBottomDock(
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.56f),
             )
+            }
 
-            if (statusMessage != null) {
+            if (downloadError != null && !isResolvingCanonicalFile) {
+                Text(
+                    text = downloadError,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else if (statusMessage != null) {
                 Text(
                     text = statusMessage,
                     style = MaterialTheme.typography.labelSmall,
@@ -292,7 +471,7 @@ internal fun FitPreviewBottomDock(
 
             Button(
                 onClick = onConfirm,
-                enabled = !isApplying && !isResolvingCanonicalFile,
+                enabled = canConfirm && !isApplying && !isResolvingCanonicalFile,
                 shape = RoundedCornerShape(999.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -303,28 +482,37 @@ internal fun FitPreviewBottomDock(
                     .height(54.dp)
                     .testTag("fit_preview_confirm_button"),
             ) {
-                if (isApplying || isResolvingCanonicalFile) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        if (isResolvingCanonicalFile) "Preparing Original Image…" else "Applying Exact Fit…",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                } else {
-                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = when (target) {
-                            WallpaperTarget.HOME -> "Set Home Screen Wallpaper"
-                            WallpaperTarget.LOCK -> "Set Lock Screen Wallpaper"
-                            WallpaperTarget.BOTH -> "Set Both Wallpapers"
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                    )
+                when {
+                    isApplying || isResolvingCanonicalFile -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            if (isResolvingCanonicalFile) "Preparing Original Image…" else "Applying Exact Fit…",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                    }
+                    !canConfirm -> {
+                        Text(
+                            text = "Full-Resolution Image Required",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                    }
+                    else -> {
+                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = when (target) {
+                                WallpaperTarget.HOME -> "Set Home Screen Wallpaper"
+                                WallpaperTarget.LOCK -> "Set Lock Screen Wallpaper"
+                                WallpaperTarget.BOTH -> "Set Both Wallpapers"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                    }
                 }
             }
         }

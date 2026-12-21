@@ -1,10 +1,13 @@
 package com.example.feature.detail
 
+import android.graphics.Bitmap
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,8 +33,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,9 +53,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -88,6 +97,8 @@ fun WallpaperFitPreviewScreen(
     onBack: () -> Unit,
     onConfirmApply: (WallpaperTarget, WallpaperCropSpec) -> Unit,
     isDownloadingOriginal: Boolean = false,
+    downloadError: String? = null,
+    onRetryDownload: (() -> Unit)? = null,
 ) {
     BackHandler(enabled = !isApplying, onBack = onBack)
 
@@ -99,11 +110,14 @@ fun WallpaperFitPreviewScreen(
     var zoom by remember { mutableFloatStateOf(1f) }
     var normPanX by remember { mutableFloatStateOf(0f) }
     var normPanY by remember { mutableFloatStateOf(0f) }
+    var dimAmount by remember { mutableFloatStateOf(0f) }
+    var blurAmount by remember { mutableFloatStateOf(0f) }
+    var showReadabilityPanel by remember { mutableStateOf(false) }
 
     val localFile = remember(wallpaper.localFilePath) {
         wallpaper.localFilePath?.takeIf { File(it).exists() }?.let { File(it) }
     }
-    val model: Any? = localFile ?: if (isDownloadingOriginal) null else wallpaper.downloadUri ?: wallpaper.previewUri
+    val hasCanonicalLocalFile = localFile != null && localFile.exists()
 
     // Real post-EXIF image dimensions read directly from the canonical local file whenever available
     var srcWidth by remember(wallpaper.id, localFile?.absolutePath) {
@@ -123,6 +137,24 @@ fun WallpaperFitPreviewScreen(
         }
     }
 
+    // API 24-30 software blur preview bitmap (API 31+ uses GPU Modifier.blur directly)
+    var legacyBlurPreview by remember(localFile?.absolutePath) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(localFile?.absolutePath, blurAmount) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return@LaunchedEffect
+        val file = localFile
+        if (file == null || blurAmount <= 0.005f) {
+            legacyBlurPreview = null
+            return@LaunchedEffect
+        }
+        legacyBlurPreview = withContext(Dispatchers.IO) {
+            val base = WallpaperApplyManager.decodeBoundedBitmapWithExif(file, maxDimension = 720)
+                ?: return@withContext null
+            val blurred = WallpaperApplyManager.applySoftBlur(base, blurAmount)
+            if (blurred !== base) base.recycle()
+            blurred
+        }
+    }
+
     val safeScreenW = screenWidthPx.coerceAtLeast(1)
     val safeScreenH = screenHeightPx.coerceAtLeast(1)
     val (targetW, targetH) = remember(safeScreenW, safeScreenH, cropPreset) {
@@ -136,6 +168,8 @@ fun WallpaperFitPreviewScreen(
         normPanY = normPanY,
         targetWidthPx = targetW,
         targetHeightPx = targetH,
+        dimAmount = dimAmount,
+        blurAmount = blurAmount,
     )
     val upscaleWarning = remember(srcWidth, srcHeight, currentSpec) {
         srcWidth > 0f && srcHeight > 0f &&
@@ -202,10 +236,11 @@ fun WallpaperFitPreviewScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(Unit) {
+                        .pointerInput(hasCanonicalLocalFile) {
                             detectTapGestures(
                                 onTap = { controlsVisible = !controlsVisible },
                                 onDoubleTap = {
+                                    if (!hasCanonicalLocalFile) return@detectTapGestures
                                     if (zoom > 1.15f) {
                                         zoom = 1f
                                         normPanX = 0f
@@ -216,7 +251,8 @@ fun WallpaperFitPreviewScreen(
                                 },
                             )
                         }
-                        .pointerInput(effectiveSrcW, effectiveSrcH, viewportWPx, viewportHPx) {
+                        .pointerInput(hasCanonicalLocalFile, effectiveSrcW, effectiveSrcH, viewportWPx, viewportHPx) {
+                            if (!hasCanonicalLocalFile) return@pointerInput
                             detectTransformGestures { _, pan, gestureZoom, _ ->
                                 val nextZoom = (zoom * gestureZoom).coerceIn(1f, 4f)
                                 val nextTransform = WallpaperCropMath.computePreviewTransform(
@@ -242,46 +278,115 @@ fun WallpaperFitPreviewScreen(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (model != null) {
-                        AsyncImage(
-                            model = model,
-                            contentDescription = wallpaper.title,
-                            contentScale = ContentScale.FillBounds,
-                            onSuccess = { state ->
-                                if (localFile == null) {
-                                    val intrinsic = state.painter.intrinsicSize
-                                    if (intrinsic.width > 0f && intrinsic.height > 0f) {
-                                        srcWidth = intrinsic.width
-                                        srcHeight = intrinsic.height
-                                    }
-                                }
-                            },
-                            modifier = Modifier
+                    when {
+                        hasCanonicalLocalFile -> {
+                            val gpuBlurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurAmount > 0.005f) {
+                                Modifier.blur(
+                                    radius = WallpaperCropMath.blurRadiusDp(blurAmount).dp,
+                                    edgeTreatment = BlurredEdgeTreatment.Rectangle,
+                                )
+                            } else {
+                                Modifier
+                            }
+                            val imageModifier = Modifier
                                 .requiredSize(width = displayedWDp, height = displayedHDp)
                                 .graphicsLayer {
                                     translationX = transform.translationX
                                     translationY = transform.translationY
-                                },
-                        )
-                    } else {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.height(12.dp))
-                            Text(
-                                text = "Fetching canonical full-resolution image…",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White.copy(alpha = 0.85f),
-                            )
+                                }
+                                .then(gpuBlurModifier)
+
+                            val softwareBlurred = legacyBlurPreview
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && softwareBlurred != null && blurAmount > 0.005f) {
+                                Image(
+                                    bitmap = softwareBlurred.asImageBitmap(),
+                                    contentDescription = wallpaper.title,
+                                    contentScale = ContentScale.FillBounds,
+                                    modifier = imageModifier,
+                                )
+                            } else {
+                                AsyncImage(
+                                    model = localFile,
+                                    contentDescription = wallpaper.title,
+                                    contentScale = ContentScale.FillBounds,
+                                    modifier = imageModifier,
+                                )
+                            }
+
+                            // Non-destructive dimming scrim matching rendered bitmap alpha exactly
+                            if (dimAmount > 0.005f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = dimAmount))
+                                        .testTag("fit_preview_dim_scrim"),
+                                )
+                            }
+                        }
+                        isDownloadingOriginal -> {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .padding(horizontal = 24.dp, vertical = 16.dp)
+                                    .padding(bottom = if (controlsVisible) 96.dp else 0.dp),
+                            ) {
+                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    text = "Fetching canonical full-resolution image…",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                )
+                            }
+                        }
+                        else -> {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .padding(horizontal = 24.dp, vertical = 16.dp)
+                                    .padding(bottom = if (controlsVisible) 110.dp else 0.dp)
+                                    .testTag("fit_preview_error_state"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = "Full-resolution image unavailable",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(36.dp),
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = downloadError ?: "Full-resolution image unavailable. Retry before cropping.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White.copy(alpha = 0.90f),
+                                )
+                                if (onRetryDownload != null) {
+                                    Spacer(Modifier.height(14.dp))
+                                    Button(
+                                        onClick = onRetryDownload,
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("fit_preview_retry_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.size(8.dp))
+                                        Text("Retry Download")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
-                if (overlayMode == 1) {
+                if (hasCanonicalLocalFile && overlayMode == 1) {
                     HomeLockFrameOverlay(isLockScreen = false, showStatusBar = !controlsVisible)
-                } else if (overlayMode == 2) {
+                } else if (hasCanonicalLocalFile && overlayMode == 2) {
                     HomeLockFrameOverlay(isLockScreen = true, showStatusBar = !controlsVisible)
                 }
             }
@@ -375,6 +480,9 @@ fun WallpaperFitPreviewScreen(
             FitPreviewBottomDock(
                 cropPreset = cropPreset,
                 zoom = zoom,
+                dimAmount = dimAmount,
+                blurAmount = blurAmount,
+                showReadabilityPanel = showReadabilityPanel,
                 overlayMode = overlayMode,
                 target = target,
                 isResolvingCanonicalFile = isDownloadingOriginal,
@@ -394,15 +502,22 @@ fun WallpaperFitPreviewScreen(
                         normPanY = 0f
                     }
                 },
+                onToggleReadabilityPanel = { showReadabilityPanel = !showReadabilityPanel },
+                onDimChange = { dimAmount = it },
+                onBlurChange = { blurAmount = it },
                 onReset = {
                     cropPreset = CropPreset.EXACT_PHONE
                     zoom = 1f
                     normPanX = 0f
                     normPanY = 0f
+                    dimAmount = 0f
+                    blurAmount = 0f
                 },
                 onSelectOverlayMode = { overlayMode = it },
                 onSelectTarget = { target = it },
                 onConfirm = { onConfirmApply(target, currentSpec) },
+                canConfirm = hasCanonicalLocalFile,
+                downloadError = downloadError,
             )
         }
     }

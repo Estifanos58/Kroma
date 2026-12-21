@@ -79,10 +79,13 @@ data class RotationDependencies(
  */
 class RotationExecutor(private val deps: RotationDependencies) {
 
-    suspend fun execute(ignoreScheduleWindow: Boolean = false): RotationExecutionOutcome {
+    suspend fun execute(
+        ignoreScheduleWindow: Boolean = false,
+        ignoreEnabledState: Boolean = false,
+    ): RotationExecutionOutcome {
         val schedule = deps.loadSchedule() ?: return RotationExecutionOutcome.Skipped("No schedule configured.")
-        if (!schedule.enabled) return RotationExecutionOutcome.Skipped("Rotation is disabled.")
-        if (schedule.paused) return RotationExecutionOutcome.Skipped("Rotation is paused.")
+        if (!ignoreEnabledState && !schedule.enabled) return RotationExecutionOutcome.Skipped("Rotation is disabled.")
+        if (!ignoreEnabledState && schedule.paused) return RotationExecutionOutcome.Skipped("Rotation is paused.")
 
         val settings = deps.loadSettings()
         val now = deps.nowMs()
@@ -242,7 +245,10 @@ class WallpaperRotationWorker(
         const val KEY_IGNORE_WINDOW = "ignore_schedule_window"
         const val MAX_RETRY_ATTEMPTS = 3
 
-        fun createExecutor(appContext: Context): RotationExecutor {
+        fun createExecutor(
+            appContext: Context,
+            useDefaultScheduleIfMissing: Boolean = false,
+        ): RotationExecutor {
             val db = KromaDatabase.getInstance(appContext)
             val playlistDao = db.playlistDao()
             val wallpaperDao = db.wallpaperDao()
@@ -255,7 +261,31 @@ class WallpaperRotationWorker(
 
             return RotationExecutor(
                 RotationDependencies(
-                    loadSchedule = { playlistDao.getSchedule()?.toDomain() },
+                    loadSchedule = {
+                        val existing = playlistDao.getSchedule()?.toDomain()
+                        if (existing != null) {
+                            existing
+                        } else if (useDefaultScheduleIfMissing) {
+                            val settings = runCatching { settingsRepo.settingsFlow.first() }.getOrDefault(AppSettings())
+                            RotationSchedule(
+                                playlistId = "default_amoled",
+                                enabled = true,
+                                paused = false,
+                                target = settings.preferredTarget,
+                                interval = com.example.domain.model.RotationInterval.DAILY,
+                                wifiOnlyDownloads = settings.wifiOnlyDownloads,
+                                batterySavingOnly = true,
+                                chargingOnly = false,
+                                avoidRecentCount = 3,
+                                recentAppliedIds = emptyList(),
+                                lastAppliedId = null,
+                                lastAppliedAt = null,
+                                nextApproximateRunAt = null,
+                            )
+                        } else {
+                            null
+                        }
+                    },
                     saveSchedule = { playlistDao.upsertSchedule(it.toEntity()) },
                     loadSettings = { runCatching { settingsRepo.settingsFlow.first() }.getOrDefault(AppSettings()) },
                     loadPlaylist = { id -> playlistDao.getById(id)?.toDomain() },

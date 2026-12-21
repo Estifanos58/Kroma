@@ -77,7 +77,7 @@ fun CommunityScreen(
     onSignIn: (String, String) -> Unit,
     onSignUp: (String, String, String) -> Unit,
     onSignOut: () -> Unit,
-    onPublishUri: (Uri, String, String, String, Boolean) -> Unit,
+    onPublishUri: (Uri, String, String, String, Boolean, Boolean) -> Unit,
     onToggleLike: (String) -> Unit,
     onDeletePost: (String) -> Unit,
     onModeratePost: (String, String, String) -> Unit,
@@ -111,7 +111,7 @@ fun CommunityScreen(
         contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri ->
             if (uri != null) {
-                onPublishUri(uri, title, description, categoryId, rightsConfirmed)
+                onPublishUri(uri, title, description, categoryId, rightsConfirmed, termsAccepted)
             }
         },
     )
@@ -248,6 +248,11 @@ fun CommunityScreen(
                                     Checkbox(checked = rightsConfirmed, onCheckedChange = { rightsConfirmed = it })
                                     Text("I own or have permission to share this work publicly", style = MaterialTheme.typography.bodySmall)
                                 }
+                                Text(
+                                    "Video uploads automatically generate and upload a poster preview frame.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                                 if (uploadProgress != null) {
                                     LinearProgressIndicator(progress = { uploadProgress / 100f }, modifier = Modifier.fillMaxWidth())
                                     Text("Uploading… $uploadProgress%", style = MaterialTheme.typography.labelSmall)
