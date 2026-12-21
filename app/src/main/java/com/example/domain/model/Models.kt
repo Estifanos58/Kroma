@@ -280,6 +280,12 @@ data class RotationSchedule(
     val configuredAt: Long? = null,
 )
 
+data class ScreenWallpaperState(
+    val screen: WallpaperTarget,
+    val currentWallpaperId: String? = null,
+    val lastSetAt: Long? = null,
+)
+
 data class AppSettings(
     val onboardingCompleted: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.AMOLED,

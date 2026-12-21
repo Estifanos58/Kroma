@@ -40,6 +40,7 @@ class KromaWallpaperWidgetProvider : AppWidgetProvider() {
                                 ignoreEnabledState = true,
                                 persistSchedule = false,
                                 persistRotationProgress = true,
+                                resetActiveTimerOnManualRun = true,
                             )
                         }.getOrNull()
                         if (outcome is com.example.platform.scheduling.RotationExecutionOutcome.Applied) {

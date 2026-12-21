@@ -66,8 +66,6 @@ import coil.compose.AsyncImage
 import com.example.data.local.toWallpaper
 import com.example.domain.model.DownloadRecord
 import com.example.domain.model.LocalMedia
-import com.example.domain.model.RotationPlaylist
-import com.example.domain.model.RotationSchedule
 import com.example.domain.model.UserCollection
 import com.example.domain.model.Wallpaper
 import com.example.domain.model.formatBytes
@@ -82,15 +80,10 @@ import java.io.File
 fun LibraryScreen(
     favorites: List<Wallpaper>,
     downloads: List<DownloadRecord>,
-    downloadedWallpapers: List<Wallpaper>,
     localMedia: List<LocalMedia>,
     collections: List<UserCollection>,
     recentlyViewed: List<Wallpaper>,
     recentlyApplied: List<Wallpaper>,
-    playlists: List<RotationPlaylist>,
-    schedule: RotationSchedule?,
-    rotationAmoledOnly: Boolean,
-    rotationAutoFetchAmoled: Boolean,
     favoriteIds: Set<String>,
     onImportUris: (List<Uri>) -> Unit,
     onWallpaperClick: (Wallpaper) -> Unit,
@@ -103,19 +96,14 @@ fun LibraryScreen(
     onRotateCollection: (UserCollection) -> Unit = {},
     onExportCollectionsToUri: (Uri) -> Unit,
     onRestoreCollectionsFromUri: (Uri) -> Unit,
-    onSavePlaylistAndSchedule: (RotationPlaylist, RotationSchedule) -> Unit,
-    onDeletePlaylist: (String) -> Unit,
-    onSetRotationAmoledOnly: (Boolean) -> Unit,
-    onSetRotationAutoFetchAmoled: (Boolean) -> Unit,
-    onAdvanceRotationNow: () -> Unit,
-    onToggleRotationPause: () -> Unit,
+    onOpenAutoRotation: () -> Unit = {},
     initialTab: Int = 0,
     modifier: Modifier = Modifier,
 ) {
-    var tab by remember(initialTab) { mutableIntStateOf(initialTab) }
+    val tabs = listOf("Favorites", "Imports", "Downloads", "Collections", "History")
+    var tab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, tabs.lastIndex)) }
     var showCreateColDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf<LocalMedia?>(null) }
-    val tabs = listOf("Favorites", "Imports", "Downloads", "Collections", "History", "Auto Changer")
 
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(10),
@@ -152,19 +140,34 @@ fun LibraryScreen(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                Button(
-                    onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
-                    shape = RoundedCornerShape(999.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                    modifier = Modifier.height(48.dp).testTag("library_import_button"),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Import", style = MaterialTheme.typography.labelLarge)
+                    IconButton(
+                        onClick = onOpenAutoRotation,
+                        modifier = Modifier.testTag("library_open_auto_rotation_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoMode,
+                            contentDescription = "Open Auto-Rotation",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Button(
+                        onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                        shape = RoundedCornerShape(999.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                        modifier = Modifier.height(48.dp).testTag("library_import_button"),
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Import", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
 
@@ -480,28 +483,6 @@ fun LibraryScreen(
                             }
                         }
                     }
-                }
-
-                5 -> {
-                    val localCandidates = remember(localMedia, downloadedWallpapers) {
-                        (localMedia
-                            .filter { !it.managedFilePath.isNullOrBlank() && it.mediaType.name == "IMAGE" }
-                            .map { it.toWallpaper() } + downloadedWallpapers)
-                            .distinctBy { it.id }
-                    }
-                    AutoChangerSection(
-                        localItems = localCandidates,
-                        playlists = playlists,
-                        schedule = schedule,
-                        amoledOnly = rotationAmoledOnly,
-                        autoFetchAmoled = rotationAutoFetchAmoled,
-                        onSetAmoledOnly = onSetRotationAmoledOnly,
-                        onSetAutoFetchAmoled = onSetRotationAutoFetchAmoled,
-                        onSave = onSavePlaylistAndSchedule,
-                        onDeletePlaylist = onDeletePlaylist,
-                        onAdvanceNow = onAdvanceRotationNow,
-                        onTogglePause = onToggleRotationPause,
-                    )
                 }
             }
         }

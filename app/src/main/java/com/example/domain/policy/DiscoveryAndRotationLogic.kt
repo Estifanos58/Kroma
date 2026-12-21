@@ -353,6 +353,122 @@ object RotationLogic {
         }
     }
 
+    fun resolveScheduleForSave(
+        previous: RotationSchedule?,
+        incoming: RotationSchedule,
+        nowMs: Long,
+        timeZone: TimeZone = TimeZone.getDefault(),
+    ): RotationSchedule {
+        if (!incoming.enabled) {
+            return incoming.copy(
+                paused = false,
+                configuredAt = previous?.configuredAt ?: incoming.configuredAt,
+                nextApproximateRunAt = null,
+            )
+        }
+        if (incoming.paused) {
+            return incoming.copy(
+                configuredAt = previous?.configuredAt ?: incoming.configuredAt,
+                nextApproximateRunAt = null,
+            )
+        }
+
+        val wasActive = previous != null && previous.enabled && !previous.paused
+        val intervalChanged = previous == null || previous.interval != incoming.interval
+        val windowChanged = previous == null ||
+            previous.scheduleWindowStartHour != incoming.scheduleWindowStartHour ||
+            previous.scheduleWindowEndHour != incoming.scheduleWindowEndHour
+
+        if (!wasActive || intervalChanged || previous.configuredAt == null || previous.nextApproximateRunAt == null) {
+            val nextRun = calculateNextRunAt(
+                nowMs = nowMs,
+                interval = incoming.interval,
+                windowStartHour = incoming.scheduleWindowStartHour,
+                windowEndHour = incoming.scheduleWindowEndHour,
+                timeZone = timeZone,
+            )
+            return incoming.copy(
+                configuredAt = nowMs,
+                nextApproximateRunAt = nextRun,
+            )
+        }
+
+        if (windowChanged) {
+            val existingNext = previous.nextApproximateRunAt
+            val nextCal = Calendar.getInstance(timeZone).apply { timeInMillis = existingNext }
+            val nextHour = nextCal.get(Calendar.HOUR_OF_DAY)
+            val adjustedNext = if (
+                isWithinScheduleWindow(
+                    hourOfDay = nextHour,
+                    startHour = incoming.scheduleWindowStartHour,
+                    endHour = incoming.scheduleWindowEndHour,
+                )
+            ) {
+                existingNext
+            } else {
+                calculateNextRunAt(
+                    nowMs = (existingNext - incoming.interval.minutes * 60_000L).coerceAtLeast(nowMs - incoming.interval.minutes * 60_000L),
+                    interval = incoming.interval,
+                    windowStartHour = incoming.scheduleWindowStartHour,
+                    windowEndHour = incoming.scheduleWindowEndHour,
+                    timeZone = timeZone,
+                )
+            }
+            return incoming.copy(
+                configuredAt = previous.configuredAt,
+                nextApproximateRunAt = adjustedNext,
+            )
+        }
+
+        // Unrelated schedule settings edited (playlist, shuffle, exclusions, wifiOnly, batterySaving, chargingOnly, avoidRecentCount):
+        // preserve the active countdown and original timer anchor.
+        return incoming.copy(
+            configuredAt = previous.configuredAt,
+            nextApproximateRunAt = previous.nextApproximateRunAt,
+        )
+    }
+
+    fun formatElapsedDuration(lastSetAtMs: Long?, nowMs: Long = System.currentTimeMillis()): String {
+        if (lastSetAtMs == null || lastSetAtMs <= 0L) return "Never set"
+        val diff = (nowMs - lastSetAtMs).coerceAtLeast(0L)
+        val totalMinutes = diff / 60_000L
+        return when {
+            totalMinutes < 1L -> "Just now"
+            totalMinutes < 60L -> "${totalMinutes}m ago"
+            totalMinutes < 1440L -> {
+                val hours = totalMinutes / 60L
+                val mins = totalMinutes % 60L
+                if (mins == 0L) "${hours}h ago" else "${hours}h ${mins}m ago"
+            }
+            else -> {
+                val days = totalMinutes / 1440L
+                val hours = (totalMinutes % 1440L) / 60L
+                if (hours == 0L) "${days}d ago" else "${days}d ${hours}h ago"
+            }
+        }
+    }
+
+    fun formatRemainingDuration(nextRunAtMs: Long?, nowMs: Long = System.currentTimeMillis()): String {
+        if (nextRunAtMs == null || nextRunAtMs <= 0L) return "Not scheduled"
+        val diff = nextRunAtMs - nowMs
+        if (diff <= 0L) return "Due soon"
+        val totalMinutes = diff / 60_000L
+        return when {
+            totalMinutes < 1L -> "In <1m"
+            totalMinutes < 60L -> "In ${totalMinutes}m"
+            totalMinutes < 1440L -> {
+                val hours = totalMinutes / 60L
+                val mins = totalMinutes % 60L
+                if (mins == 0L) "In ${hours}h" else "In ${hours}h ${mins}m"
+            }
+            else -> {
+                val days = totalMinutes / 1440L
+                val hours = (totalMinutes % 1440L) / 60L
+                if (hours == 0L) "In ${days}d" else "In ${days}d ${hours}h"
+            }
+        }
+    }
+
     fun isInQuietHours(hourOfDay: Int, startHour: Int, endHour: Int): Boolean {
         return if (startHour == endHour) {
             false

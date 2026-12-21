@@ -1,6 +1,5 @@
 package com.example.data.provider
 
-import com.example.BuildConfig
 import com.example.domain.model.MediaType
 import com.example.domain.model.ProviderIssue
 import com.example.domain.model.ProviderPage
@@ -40,22 +39,33 @@ data class SmithsonianUsage(val access: String? = null)
 
 class SmithsonianProvider(
     private val api: SmithsonianApi,
-    private val apiKey: String = BuildConfig.SMITHSONIAN_API_KEY,
+    private val apiKeyProvider: () -> String? = { null },
 ) : WallpaperProvider {
+    constructor(api: SmithsonianApi, apiKey: String) : this(api, { apiKey })
+
     override val providerId: String = "smithsonian"
     override val displayName: String = "Smithsonian Open Access"
     override val supportsVideo: Boolean = false
     override val requiresApiKey: Boolean = true
-    override val isConfigured: Boolean get() = apiKey.isNotBlank()
+    override val isConfigured: Boolean get() = currentApiKey().isNotBlank()
+
+    private fun currentApiKey(): String = apiKeyProvider()?.trim().orEmpty()
 
     override suspend fun search(query: WallpaperQuery): ProviderPage<Wallpaper> {
-        if (!isConfigured) {
+        val apiKey = currentApiKey()
+        if (apiKey.isBlank()) {
             return ProviderPage(
                 emptyList(),
                 query.page,
                 false,
                 providerId,
-                errors = listOf(ProviderIssue(providerId, "Requires free api.data.gov key in .env", isNotConfigured = true)),
+                errors = listOf(
+                    ProviderIssue(
+                        providerId,
+                        "Add your optional Smithsonian key in Settings > Provider API Keys.",
+                        isNotConfigured = true,
+                    ),
+                ),
             )
         }
         val start = (query.page - 1).coerceAtLeast(0) * query.pageSize
@@ -119,22 +129,33 @@ data class EuropeanaItem(
 
 class EuropeanaProvider(
     private val api: EuropeanaApi,
-    private val apiKey: String = BuildConfig.EUROPEANA_API_KEY,
+    private val apiKeyProvider: () -> String? = { null },
 ) : WallpaperProvider {
+    constructor(api: EuropeanaApi, apiKey: String) : this(api, { apiKey })
+
     override val providerId: String = "europeana"
     override val displayName: String = "Europeana"
     override val supportsVideo: Boolean = false
     override val requiresApiKey: Boolean = true
-    override val isConfigured: Boolean get() = apiKey.isNotBlank()
+    override val isConfigured: Boolean get() = currentApiKey().isNotBlank()
+
+    private fun currentApiKey(): String = apiKeyProvider()?.trim().orEmpty()
 
     override suspend fun search(query: WallpaperQuery): ProviderPage<Wallpaper> {
-        if (!isConfigured) {
+        val apiKey = currentApiKey()
+        if (apiKey.isBlank()) {
             return ProviderPage(
                 emptyList(),
                 query.page,
                 false,
                 providerId,
-                errors = listOf(ProviderIssue(providerId, "Requires free Europeana API key in .env", isNotConfigured = true)),
+                errors = listOf(
+                    ProviderIssue(
+                        providerId,
+                        "Add your optional Europeana key in Settings > Provider API Keys.",
+                        isNotConfigured = true,
+                    ),
+                ),
             )
         }
         val start = (query.page - 1).coerceAtLeast(0) * query.pageSize + 1

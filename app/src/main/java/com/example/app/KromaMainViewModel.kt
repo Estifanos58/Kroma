@@ -9,6 +9,8 @@ import com.example.core.database.BlockedUserEntity
 import com.example.data.local.toDomain
 import com.example.data.local.toEntity
 import com.example.data.local.toWallpaper
+import com.example.data.repository.KeyedProviderType
+import com.example.data.repository.ProviderApiKeysStatus
 import com.example.domain.model.AppSettings
 import com.example.domain.model.CommunityPost
 import com.example.domain.model.DownloadQuality
@@ -24,6 +26,7 @@ import com.example.domain.model.ReportEntry
 import com.example.domain.model.RotationInterval
 import com.example.domain.model.RotationPlaylist
 import com.example.domain.model.RotationSchedule
+import com.example.domain.model.ScreenWallpaperState
 import com.example.domain.model.ThemeMode
 import com.example.domain.model.UserCollection
 import com.example.domain.model.Wallpaper
@@ -50,6 +53,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -218,6 +222,19 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
 
     val schedule: StateFlow<RotationSchedule?> = homeSchedule
 
+    val homeWallpaperState: StateFlow<ScreenWallpaperState> = container.libraryRepository.homeWallpaperState
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ScreenWallpaperState(WallpaperTarget.HOME))
+
+    val lockWallpaperState: StateFlow<ScreenWallpaperState> = container.libraryRepository.lockWallpaperState
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ScreenWallpaperState(WallpaperTarget.LOCK))
+
+    val allKnownWallpapers: StateFlow<List<Wallpaper>> = combine(
+        container.libraryRepository.allWallpapers,
+        localMedia,
+    ) { dbWallpapers, locals ->
+        (locals.map { it.toWallpaper() } + dbWallpapers).distinctBy { it.id }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val community = CommunityController(
         app = app,
         scope = viewModelScope,
@@ -228,6 +245,7 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
 
     val blockedUsers: StateFlow<List<BlockedUserEntity>> = community.blockedUsers
     val reports: StateFlow<List<ReportEntry>> = community.reports
+    val providerKeysStatus: StateFlow<ProviderApiKeysStatus> = container.providerApiKeyStore.statusFlow
     val isBackendConfigured: Boolean get() = community.isBackendConfigured
     val isCommunityUploadsEnabled: Boolean get() = community.isUploadsEnabled
     fun getUploadQuota() = community.getUploadQuota()
@@ -1031,89 +1049,47 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
-            val computedSchedule = schedule.copy(
+            val previous = container.database.playlistDao().getScheduleById(slotId)?.toDomain()
+            val slotTarget = if (slotId == RotationScheduler.SLOT_LOCK) WallpaperTarget.LOCK else WallpaperTarget.HOME
+            val incomingNormalized = schedule.copy(
                 slotId = slotId,
-                configuredAt = if (schedule.enabled) now else schedule.configuredAt,
-                nextApproximateRunAt = if (schedule.enabled && !schedule.paused) {
-                    RotationLogic.calculateNextRunAt(
-                        nowMs = now,
-                        interval = schedule.interval,
-                        windowStartHour = schedule.scheduleWindowStartHour,
-                        windowEndHour = schedule.scheduleWindowEndHour,
-                    )
-                } else {
-                    null
-                },
+                target = slotTarget,
+                distinctHomeAndLock = false,
+            )
+            val computedSchedule = RotationLogic.resolveScheduleForSave(
+                previous = previous,
+                incoming = incomingNormalized,
+                nowMs = now,
             )
             container.database.playlistDao().upsert(playlist.toEntity())
             container.database.playlistDao().upsertSchedule(computedSchedule.toEntity(slotId))
             RotationScheduler.scheduleOrUpdate(getApplication(), computedSchedule, slotId = slotId, nowMs = now)
             val screenLabel = if (slotId == RotationScheduler.SLOT_LOCK) "Lock screen" else "Home screen"
+            val timerPreserved = previous != null &&
+                previous.enabled &&
+                !previous.paused &&
+                computedSchedule.enabled &&
+                !computedSchedule.paused &&
+                previous.configuredAt == computedSchedule.configuredAt &&
+                previous.nextApproximateRunAt == computedSchedule.nextApproximateRunAt
             toast(
-                if (computedSchedule.enabled) {
-                    "$screenLabel auto-rotation scheduled (${computedSchedule.interval.label}, counting from now)."
-                } else {
-                    "$screenLabel auto-rotation disabled."
+                when {
+                    !computedSchedule.enabled -> "$screenLabel auto-rotation disabled."
+                    timerPreserved -> "$screenLabel schedule updated (timer preserved)."
+                    else -> "$screenLabel auto-rotation scheduled (${computedSchedule.interval.label}, counting from now)."
                 },
             )
         }
-    }
-
-    fun quickSetAmoledRotation(enabled: Boolean, interval: RotationInterval) {
-        val currentSchedule = schedule.value
-        val existingPlaylist = playlists.value.firstOrNull()
-        val localPool = (downloadedWallpapers.value +
-            localMedia.value.filter { it.managedFilePath != null && it.mediaType == MediaType.IMAGE }.map { it.toWallpaper() })
-            .distinctBy { it.id }
-            .filter { !settings.value.rotationAmoledOnly || RotationLogic.isAmoledCandidate(it) }
-            .map { it.id }
-
-        val playlist = (existingPlaylist ?: RotationPlaylist(
-            id = "default_rotation",
-            title = "AMOLED Rotation",
-            isShuffle = true,
-            itemIds = localPool,
-            excludedIds = emptySet(),
-            createdAt = System.currentTimeMillis(),
-        )).copy(itemIds = if (localPool.isNotEmpty()) localPool else existingPlaylist?.itemIds.orEmpty())
-
-        val nextSchedule = (currentSchedule ?: RotationSchedule(
-            playlistId = playlist.id,
-            enabled = enabled,
-            paused = false,
-            target = settings.value.preferredTarget,
-            interval = interval,
-            wifiOnlyDownloads = settings.value.wifiOnlyDownloads,
-            batterySavingOnly = true,
-            chargingOnly = false,
-            avoidRecentCount = 3,
-            recentAppliedIds = emptyList(),
-            lastAppliedId = null,
-            lastAppliedAt = null,
-            nextApproximateRunAt = null,
-        )).copy(
-            playlistId = playlist.id,
-            enabled = enabled,
-            paused = false,
-            interval = interval,
-        )
-        savePlaylistAndSchedule(playlist, nextSchedule)
     }
 
     fun toggleRotationPause(slotId: Int = RotationScheduler.SLOT_HOME) {
         val current = (if (slotId == RotationScheduler.SLOT_LOCK) lockSchedule.value else homeSchedule.value) ?: return
         val now = System.currentTimeMillis()
         val resuming = current.paused
-        val next = current.copy(
-            slotId = slotId,
-            paused = !resuming,
-            configuredAt = if (resuming) now else current.configuredAt,
-            nextApproximateRunAt = if (!resuming) null else RotationLogic.calculateNextRunAt(
-                nowMs = now,
-                interval = current.interval,
-                windowStartHour = current.scheduleWindowStartHour,
-                windowEndHour = current.scheduleWindowEndHour,
-            ),
+        val next = RotationLogic.resolveScheduleForSave(
+            previous = current,
+            incoming = current.copy(slotId = slotId, paused = !resuming),
+            nowMs = now,
         )
         val screenLabel = if (slotId == RotationScheduler.SLOT_LOCK) "Lock screen" else "Home screen"
         viewModelScope.launch {
@@ -1137,11 +1113,17 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
                     ignoreEnabledState = true,
                     persistSchedule = false,
                     persistRotationProgress = true,
+                    resetActiveTimerOnManualRun = true,
                 )
             ) {
                 is RotationExecutionOutcome.Applied -> {
                     refreshStorageStats()
-                    toast("$screenLabel rotated to \"${outcome.title}\".")
+                    val msg = if (outcome.partialError != null) {
+                        "$screenLabel updated to \"${outcome.title}\", but Lock failed: ${outcome.partialError}"
+                    } else {
+                        "$screenLabel rotated to \"${outcome.title}\"."
+                    }
+                    toast(msg)
                 }
                 is RotationExecutionOutcome.Skipped -> toast(outcome.reason)
                 is RotationExecutionOutcome.RetryLater -> toast(outcome.reason)
@@ -1175,6 +1157,24 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
     fun setParallax(e: Boolean, i: Float, b: Boolean) { viewModelScope.launch { container.settingsRepository.setParallax(e, i, b) } }
     fun setRotationAmoledOnly(v: Boolean) { viewModelScope.launch { container.settingsRepository.setRotationAmoledOnly(v) } }
     fun setRotationAutoFetchAmoled(v: Boolean) { viewModelScope.launch { container.settingsRepository.setRotationAutoFetchAmoled(v) } }
+
+    fun saveProviderApiKey(provider: KeyedProviderType, rawKey: String) {
+        val configured = container.providerApiKeyStore.setKey(provider, rawKey)
+        container.discoveryRepository.resetCircuitBreaker(provider.providerId)
+        toast(
+            if (configured) {
+                "${provider.displayName} API key saved securely on this device."
+            } else {
+                "${provider.displayName} API key removed. Integration disabled."
+            },
+        )
+    }
+
+    fun removeProviderApiKey(provider: KeyedProviderType) {
+        container.providerApiKeyStore.removeKey(provider)
+        container.discoveryRepository.resetCircuitBreaker(provider.providerId)
+        toast("${provider.displayName} API key removed. Integration disabled.")
+    }
 
     fun clearCache() {
         val cleared = container.libraryRepository.clearDisposableCache()

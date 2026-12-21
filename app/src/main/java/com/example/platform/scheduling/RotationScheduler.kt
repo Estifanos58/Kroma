@@ -52,6 +52,7 @@ sealed interface RotationExecutionOutcome {
         val autoFetched: Boolean,
         val secondaryWallpaperId: String? = null,
         val secondaryTitle: String? = null,
+        val partialError: String? = null,
     ) : RotationExecutionOutcome
 
     data class Skipped(val reason: String) : RotationExecutionOutcome
@@ -69,6 +70,8 @@ data class RotationDependencies(
     val fetchAndDownloadAmoled: suspend (excludeIds: Set<String>) -> Wallpaper?,
     val applyWallpaper: suspend (File, WallpaperTarget) -> ApplyWallpaperResult,
     val recordAppliedHistory: suspend (mediaId: String, target: WallpaperTarget, timestamp: Long) -> Unit,
+    val updateScreenState: suspend (target: WallpaperTarget, wallpaperId: String, timestamp: Long) -> Unit = { _, _, _ -> },
+    val onScheduleTimerReset: ((RotationSchedule, Long) -> Unit)? = null,
     val notifyApplied: (settings: AppSettings, title: String) -> Unit,
     val refreshWidget: (title: String, filePath: String) -> Unit,
     val nowMs: () -> Long = { System.currentTimeMillis() },
@@ -87,6 +90,7 @@ class RotationExecutor(private val deps: RotationDependencies) {
         ignoreEnabledState: Boolean = false,
         persistSchedule: Boolean = true,
         persistRotationProgress: Boolean = persistSchedule,
+        resetActiveTimerOnManualRun: Boolean = false,
     ): RotationExecutionOutcome {
         val schedule = deps.loadSchedule() ?: return RotationExecutionOutcome.Skipped("No schedule configured.")
         if (!ignoreEnabledState && !schedule.enabled) return RotationExecutionOutcome.Skipped("Rotation is disabled.")
@@ -185,12 +189,6 @@ class RotationExecutor(private val deps: RotationDependencies) {
                     return RotationExecutionOutcome.RetryLater("Home screen update failed: ${homeResult.message}")
                 }
                 val lockResult = deps.applyWallpaper(File(lockPath), WallpaperTarget.LOCK)
-                if (lockResult is ApplyWallpaperResult.Error) {
-                    return RotationExecutionOutcome.RetryLater("Home updated, Lock screen failed: ${lockResult.message}")
-                }
-
-                val avoidCount = schedule.avoidRecentCount.coerceAtLeast(2)
-                val recent = (schedule.recentAppliedIds + homeWp.id + lockWp.id).takeLast(avoidCount)
                 val nextRun = RotationLogic.calculateNextRunAt(
                     nowMs = now,
                     interval = schedule.interval,
@@ -198,23 +196,71 @@ class RotationExecutor(private val deps: RotationDependencies) {
                     windowEndHour = schedule.scheduleWindowEndHour,
                     timeZone = deps.timeZone,
                 )
+                val shouldResetTimer = resetActiveTimerOnManualRun && schedule.enabled && !schedule.paused
+
+                if (lockResult is ApplyWallpaperResult.Error) {
+                    val avoidCount = schedule.avoidRecentCount.coerceAtLeast(2)
+                    val recent = (schedule.recentAppliedIds + homeWp.id).takeLast(avoidCount)
+                    if (persistSchedule || persistRotationProgress) {
+                        val nextApprox = if ((persistSchedule || shouldResetTimer) && schedule.enabled && !schedule.paused) {
+                            nextRun
+                        } else {
+                            schedule.nextApproximateRunAt
+                        }
+                        val updatedSchedule = schedule.copy(
+                            lastAppliedId = homeWp.id,
+                            lastHomeAppliedId = homeWp.id,
+                            lastLockAppliedId = schedule.lastLockAppliedId,
+                            lastAppliedAt = now,
+                            configuredAt = if (shouldResetTimer) now else schedule.configuredAt,
+                            nextApproximateRunAt = nextApprox,
+                            recentAppliedIds = recent,
+                        )
+                        deps.saveSchedule(updatedSchedule)
+                        if (shouldResetTimer) {
+                            deps.onScheduleTimerReset?.invoke(updatedSchedule, now)
+                        }
+                    }
+                    deps.updateScreenState(WallpaperTarget.HOME, homeWp.id, now)
+                    deps.recordAppliedHistory(homeWp.id, WallpaperTarget.HOME, now)
+                    deps.notifyApplied(settings, homeWp.title)
+                    deps.refreshWidget(homeWp.title, homePath)
+
+                    return RotationExecutionOutcome.Applied(
+                        wallpaperId = homeWp.id,
+                        title = homeWp.title,
+                        filePath = homePath,
+                        appliedTarget = WallpaperTarget.HOME,
+                        nextRunAt = nextRun,
+                        autoFetched = autoFetched,
+                        partialError = lockResult.message,
+                    )
+                }
+
+                val avoidCount = schedule.avoidRecentCount.coerceAtLeast(2)
+                val recent = (schedule.recentAppliedIds + homeWp.id + lockWp.id).takeLast(avoidCount)
                 if (persistSchedule || persistRotationProgress) {
-                    val nextApprox = if (persistSchedule && schedule.enabled && !schedule.paused) {
+                    val nextApprox = if ((persistSchedule || shouldResetTimer) && schedule.enabled && !schedule.paused) {
                         nextRun
                     } else {
                         schedule.nextApproximateRunAt
                     }
-                    deps.saveSchedule(
-                        schedule.copy(
-                            lastAppliedId = homeWp.id,
-                            lastHomeAppliedId = homeWp.id,
-                            lastLockAppliedId = lockWp.id,
-                            lastAppliedAt = now,
-                            nextApproximateRunAt = nextApprox,
-                            recentAppliedIds = recent,
-                        ),
+                    val updatedSchedule = schedule.copy(
+                        lastAppliedId = homeWp.id,
+                        lastHomeAppliedId = homeWp.id,
+                        lastLockAppliedId = lockWp.id,
+                        lastAppliedAt = now,
+                        configuredAt = if (shouldResetTimer) now else schedule.configuredAt,
+                        nextApproximateRunAt = nextApprox,
+                        recentAppliedIds = recent,
                     )
+                    deps.saveSchedule(updatedSchedule)
+                    if (shouldResetTimer) {
+                        deps.onScheduleTimerReset?.invoke(updatedSchedule, now)
+                    }
                 }
+                deps.updateScreenState(WallpaperTarget.HOME, homeWp.id, now)
+                deps.updateScreenState(WallpaperTarget.LOCK, lockWp.id, now)
                 deps.recordAppliedHistory(homeWp.id, WallpaperTarget.HOME, now)
                 deps.recordAppliedHistory(lockWp.id, WallpaperTarget.LOCK, now)
                 val combinedTitle = "Home: ${homeWp.title} · Lock: ${lockWp.title}"
@@ -267,23 +313,28 @@ class RotationExecutor(private val deps: RotationDependencies) {
                     windowEndHour = schedule.scheduleWindowEndHour,
                     timeZone = deps.timeZone,
                 )
+                val shouldResetTimer = resetActiveTimerOnManualRun && schedule.enabled && !schedule.paused
                 if (persistSchedule || persistRotationProgress) {
-                    val nextApprox = if (persistSchedule && schedule.enabled && !schedule.paused) {
+                    val nextApprox = if ((persistSchedule || shouldResetTimer) && schedule.enabled && !schedule.paused) {
                         nextRun
                     } else {
                         schedule.nextApproximateRunAt
                     }
-                    deps.saveSchedule(
-                        schedule.copy(
-                            lastAppliedId = chosen.id,
-                            lastHomeAppliedId = if (applyResult.appliedTarget == WallpaperTarget.HOME || applyResult.appliedTarget == WallpaperTarget.BOTH) chosen.id else schedule.lastHomeAppliedId,
-                            lastLockAppliedId = if (applyResult.appliedTarget == WallpaperTarget.LOCK || applyResult.appliedTarget == WallpaperTarget.BOTH) chosen.id else schedule.lastLockAppliedId,
-                            lastAppliedAt = now,
-                            nextApproximateRunAt = nextApprox,
-                            recentAppliedIds = recent,
-                        ),
+                    val updatedSchedule = schedule.copy(
+                        lastAppliedId = chosen.id,
+                        lastHomeAppliedId = if (applyResult.appliedTarget == WallpaperTarget.HOME || applyResult.appliedTarget == WallpaperTarget.BOTH) chosen.id else schedule.lastHomeAppliedId,
+                        lastLockAppliedId = if (applyResult.appliedTarget == WallpaperTarget.LOCK || applyResult.appliedTarget == WallpaperTarget.BOTH) chosen.id else schedule.lastLockAppliedId,
+                        lastAppliedAt = now,
+                        configuredAt = if (shouldResetTimer) now else schedule.configuredAt,
+                        nextApproximateRunAt = nextApprox,
+                        recentAppliedIds = recent,
                     )
+                    deps.saveSchedule(updatedSchedule)
+                    if (shouldResetTimer) {
+                        deps.onScheduleTimerReset?.invoke(updatedSchedule, now)
+                    }
                 }
+                deps.updateScreenState(applyResult.appliedTarget, chosen.id, now)
                 deps.recordAppliedHistory(chosen.id, applyResult.appliedTarget, now)
                 deps.notifyApplied(settings, chosen.title)
                 deps.refreshWidget(chosen.title, filePath)
@@ -307,6 +358,7 @@ class RotationExecutor(private val deps: RotationDependencies) {
                     appliedTarget = applyResult.appliedTarget,
                     nextRunAt = nextRun,
                     autoFetched = autoFetched,
+                    partialError = applyResult.partialError,
                 )
             }
             is ApplyWallpaperResult.Error -> RotationExecutionOutcome.RetryLater(applyResult.message)
@@ -351,12 +403,14 @@ class WallpaperRotationWorker(
             val wallpaperDao = db.wallpaperDao()
             val localDao = db.localMediaDao()
             val historyDao = db.historyDao()
+            val screenStateDao = db.screenWallpaperStateDao()
             val settingsRepo = SettingsRepository(appContext)
             val applyManager = WallpaperApplyManager(appContext)
             val notifications = KromaNotificationHelper(appContext)
             val appContainer = (appContext as? KromaApplication)?.container
             val otherSlotId = if (slotId == RotationScheduler.SLOT_LOCK) RotationScheduler.SLOT_HOME else RotationScheduler.SLOT_LOCK
             val defaultTarget = if (slotId == RotationScheduler.SLOT_LOCK) WallpaperTarget.LOCK else WallpaperTarget.HOME
+            val otherScreenTarget = if (slotId == RotationScheduler.SLOT_LOCK) WallpaperTarget.HOME else WallpaperTarget.LOCK
 
             return RotationExecutor(
                 RotationDependencies(
@@ -387,7 +441,10 @@ class WallpaperRotationWorker(
                         }
                     },
                     saveSchedule = { playlistDao.upsertSchedule(it.copy(slotId = slotId).toEntity(slotId)) },
-                    avoidOtherScreenId = { playlistDao.getScheduleById(otherSlotId)?.lastAppliedId },
+                    avoidOtherScreenId = {
+                        screenStateDao.getByScreen(otherScreenTarget.name)?.currentWallpaperId
+                            ?: playlistDao.getScheduleById(otherSlotId)?.lastAppliedId
+                    },
                     loadSettings = { runCatching { settingsRepo.settingsFlow.first() }.getOrDefault(AppSettings()) },
                     loadPlaylist = { id -> playlistDao.getById(id)?.toDomain() },
                     loadLocalImages = {
@@ -430,6 +487,34 @@ class WallpaperRotationWorker(
                                 timestamp = timestamp,
                             ),
                         )
+                    },
+                    updateScreenState = { target, wallpaperId, timestamp ->
+                        when (target) {
+                            WallpaperTarget.HOME -> screenStateDao.upsert(
+                                com.example.core.database.ScreenWallpaperStateEntity(WallpaperTarget.HOME.name, wallpaperId, timestamp),
+                            )
+                            WallpaperTarget.LOCK -> screenStateDao.upsert(
+                                com.example.core.database.ScreenWallpaperStateEntity(WallpaperTarget.LOCK.name, wallpaperId, timestamp),
+                            )
+                            WallpaperTarget.BOTH -> {
+                                screenStateDao.upsert(
+                                    com.example.core.database.ScreenWallpaperStateEntity(WallpaperTarget.HOME.name, wallpaperId, timestamp),
+                                )
+                                screenStateDao.upsert(
+                                    com.example.core.database.ScreenWallpaperStateEntity(WallpaperTarget.LOCK.name, wallpaperId, timestamp),
+                                )
+                            }
+                        }
+                    },
+                    onScheduleTimerReset = { updatedSchedule, now ->
+                        runCatching {
+                            RotationScheduler.scheduleOrUpdate(
+                                context = appContext,
+                                schedule = updatedSchedule,
+                                slotId = slotId,
+                                nowMs = now,
+                            )
+                        }
                     },
                     notifyApplied = { settings, title -> notifications.notifyRotationApplied(settings, title) },
                     refreshWidget = { title, filePath ->

@@ -29,21 +29,29 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoMode
 import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.MotionPhotosOn
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,17 +65,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import com.example.BuildConfig
+import com.example.data.repository.KeyedProviderType
+import com.example.data.repository.ProviderApiKeysStatus
 import com.example.domain.model.AppSettings
 import com.example.domain.model.DownloadQuality
 import com.example.domain.model.GridDensity
-import com.example.domain.model.RotationInterval
 import com.example.domain.model.RotationSchedule
 import com.example.domain.model.ThemeMode
 import com.example.domain.model.WallpaperTarget
 import com.example.domain.model.formatBytes
+import com.example.domain.policy.RotationLogic
 import com.example.ui.components.KromaAmbientBackdrop
 import com.example.ui.components.KromaGlassCard
 import com.example.ui.components.ParallaxStrengthControlBlock
@@ -90,9 +104,6 @@ fun SettingsScreen(
     onSetDownloadQuality: (DownloadQuality) -> Unit,
     onSetWifiOnly: (Boolean) -> Unit,
     onSetPreferredTarget: (WallpaperTarget) -> Unit,
-    onQuickSetAmoledRotation: (Boolean, RotationInterval) -> Unit,
-    onSetRotationAmoledOnly: (Boolean) -> Unit,
-    onSetRotationAutoFetchAmoled: (Boolean) -> Unit,
     onOpenAutoChanger: () -> Unit,
     onSetNotificationDownloads: (Boolean) -> Unit,
     onSetNotificationDaily: (Boolean) -> Unit,
@@ -101,6 +112,10 @@ fun SettingsScreen(
     onSetParallax: (Boolean, Float, Boolean) -> Unit,
     onClearCache: () -> Unit,
     onOpenCommunity: () -> Unit,
+    lockSchedule: RotationSchedule? = null,
+    providerKeysStatus: ProviderApiKeysStatus = ProviderApiKeysStatus(),
+    onSaveProviderApiKey: (KeyedProviderType, String) -> Unit = { _, _ -> },
+    onRemoveProviderApiKey: (KeyedProviderType) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var activeLegalDialog by remember { mutableStateOf<String?>(null) }
@@ -129,7 +144,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                     Text(
-                        text = "Appearance, AMOLED rotation, storage & privacy",
+                        text = "Appearance, storage, motion & privacy",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -164,66 +179,35 @@ fun SettingsScreen(
                 }
             }
 
-            // Automatic AMOLED Rotation
+            // Auto-Rotation Summary & Quick Tile
             item {
-                val rotationEnabled = schedule?.enabled == true && !schedule.paused
-                val activeInterval = schedule?.interval ?: RotationInterval.DAILY
                 val fmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
-                SettingsCard("Automatic AMOLED Rotation", Icons.Rounded.AutoMode) {
-                    SettingsSwitch(
-                        "Auto-rotate wallpapers",
-                        "Uses WorkManager (approx. timing, no exact-alarm permission)",
-                        rotationEnabled,
-                    ) { enabled ->
-                        val chosenInterval = if (activeInterval == RotationInterval.ONE_HOUR) {
-                            RotationInterval.ONE_HOUR
+                fun summaryFor(slotSchedule: RotationSchedule?): String = when {
+                    slotSchedule == null || !slotSchedule.enabled -> "Off"
+                    slotSchedule.paused -> "Paused · ${slotSchedule.interval.label}"
+                    else -> {
+                        val next = slotSchedule.nextApproximateRunAt
+                        if (next != null) {
+                            "${slotSchedule.interval.label} · ${RotationLogic.formatRemainingDuration(next)} (${fmt.format(Date(next))})"
                         } else {
-                            RotationInterval.DAILY
-                        }
-                        onQuickSetAmoledRotation(enabled, chosenInterval)
-                    }
-                    Text("Frequency", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            RotationInterval.FIFTEEN_MINUTES,
-                            RotationInterval.ONE_HOUR,
-                            RotationInterval.SIX_HOURS,
-                            RotationInterval.DAILY,
-                        ).forEach { interval ->
-                            SettingsPillChip(
-                                selected = activeInterval == interval,
-                                label = interval.label,
-                                onClick = { onQuickSetAmoledRotation(true, interval) },
-                                modifier = Modifier.testTag("settings_rotation_${interval.name}"),
-                            )
+                            "Active · ${slotSchedule.interval.label}"
                         }
                     }
-                    SettingsSwitch(
-                        "AMOLED / Dark wallpapers only",
-                        "Matches true-black and low-luminance wallpapers",
-                        settings.rotationAmoledOnly,
-                        onSetRotationAmoledOnly,
+                }
+                SettingsCard("Auto-Rotation", Icons.Rounded.AutoMode) {
+                    StatusRow("Home Screen", summaryFor(schedule))
+                    StatusRow("Lock Screen", summaryFor(lockSchedule))
+                    Text(
+                        text = "Manage independent Home & Lock schedules, AMOLED filters, playlists, and active windows in Auto-Rotation.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    SettingsSwitch(
-                        "Auto-download AMOLED if pool is empty",
-                        "Respects Wi-Fi only download preference",
-                        settings.rotationAutoFetchAmoled,
-                        onSetRotationAutoFetchAmoled,
-                    )
-                    schedule?.nextApproximateRunAt?.takeIf { rotationEnabled }?.let { nextMs ->
-                        Text(
-                            "Next approx. switch: ${fmt.format(Date(nextMs))}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    OutlinedButton(
+                    Button(
                         onClick = onOpenAutoChanger,
                         shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
                         modifier = Modifier.fillMaxWidth().height(48.dp).testTag("open_auto_changer_button"),
                     ) {
-                        Text("Open Auto-Rotation Controls")
+                        Text("Configure Auto-Rotation")
                     }
                     val tileContext = LocalContext.current
                     val tileLabel = stringResource(R.string.qs_tile_rotate_label)
@@ -335,16 +319,68 @@ fun SettingsScreen(
                 SettingsCard("Notifications & Quiet Hours", Icons.Rounded.Notifications) {
                     SettingsSwitch("Download alerts", "Complete & failure updates", settings.notificationsDownloads, onSetNotificationDownloads)
                     SettingsSwitch("Auto-changer updates", "Alerts when playlist rotates", settings.notificationsRotation, onSetNotificationRotation)
-                    SettingsSwitch("Daily wallpaper reminder", "Optional discovery prompt (off by default)", settings.notificationsDaily) { enabled ->
-                        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            onSetNotificationDaily(enabled)
-                        }
-                    }
-                    SettingsSwitch("Quiet hours (${settings.quietHoursStart}:00 – ${settings.quietHoursEnd}:00)", "Suppresses non-urgent alerts overnight", settings.quietHoursEnabled) {
-                        onSetQuietHours(it, settings.quietHoursStart, settings.quietHoursEnd)
-                    }
+                    SettingsSwitch(
+                        title = "Daily wallpaper reminder",
+                        subtitle = "Optional discovery prompt (off by default)",
+                        checked = settings.notificationsDaily,
+                        onChange = { enabled ->
+                            if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                onSetNotificationDaily(enabled)
+                            }
+                        },
+                    )
+                    SettingsSwitch(
+                        title = "Quiet hours (${settings.quietHoursStart}:00 – ${settings.quietHoursEnd}:00)",
+                        subtitle = "Suppresses non-urgent alerts overnight",
+                        checked = settings.quietHoursEnabled,
+                        onChange = {
+                            onSetQuietHours(it, settings.quietHoursStart, settings.quietHoursEnd)
+                        },
+                    )
+                }
+            }
+
+            // Provider API Keys (device-local Keystore encryption)
+            item {
+                SettingsCard(
+                    title = "Provider API Keys",
+                    icon = Icons.Rounded.Key,
+                    modifier = Modifier.testTag("settings_provider_api_keys_card"),
+                ) {
+                    Text(
+                        text = "Optional keys are encrypted locally on this device using Android Keystore. When a key is missing, that integration stays disabled.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    ProviderApiKeyEditorBlock(
+                        title = "Smithsonian Open Access",
+                        helperText = "Optional free api.data.gov key for Smithsonian CC0 open collection search.",
+                        isConfigured = providerKeysStatus.smithsonianConfigured,
+                        keyHint = providerKeysStatus.smithsonianHint,
+                        inputTag = "smithsonian_api_key_input",
+                        toggleVisibilityTag = "smithsonian_api_key_visibility_toggle",
+                        saveTag = "smithsonian_api_key_save",
+                        removeTag = "smithsonian_api_key_remove",
+                        statusTag = "smithsonian_api_key_status",
+                        onSave = { onSaveProviderApiKey(KeyedProviderType.SMITHSONIAN, it) },
+                        onRemove = { onRemoveProviderApiKey(KeyedProviderType.SMITHSONIAN) },
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    ProviderApiKeyEditorBlock(
+                        title = "Europeana",
+                        helperText = "Optional free Europeana wskey for European cultural heritage open media.",
+                        isConfigured = providerKeysStatus.europeanaConfigured,
+                        keyHint = providerKeysStatus.europeanaHint,
+                        inputTag = "europeana_api_key_input",
+                        toggleVisibilityTag = "europeana_api_key_visibility_toggle",
+                        saveTag = "europeana_api_key_save",
+                        removeTag = "europeana_api_key_remove",
+                        statusTag = "europeana_api_key_status",
+                        onSave = { onSaveProviderApiKey(KeyedProviderType.EUROPEANA, it) },
+                        onRemove = { onRemoveProviderApiKey(KeyedProviderType.EUROPEANA) },
+                    )
                 }
             }
 
@@ -354,9 +390,15 @@ fun SettingsScreen(
                     StatusRow("Openverse (Images)", "Live · Keyless")
                     StatusRow("Wikimedia Commons (Images/Video)", "Live · Keyless")
                     StatusRow("NASA Images & Video Library", "Live · Keyless")
-                    StatusRow("Smithsonian Open Access", if (BuildConfig.SMITHSONIAN_API_KEY.isNotBlank()) "Configured" else "Optional key unset")
-                    StatusRow("Europeana API", if (BuildConfig.EUROPEANA_API_KEY.isNotBlank()) "Configured" else "Optional key unset")
-                    StatusRow("Community Backend", if (communityConfigured) "Configured" else "Optional (unconfigured)")
+                    StatusRow(
+                        "Smithsonian Open Access",
+                        if (providerKeysStatus.smithsonianConfigured) "Configured (device-local)" else "Disabled · Key missing",
+                    )
+                    StatusRow(
+                        "Europeana API",
+                        if (providerKeysStatus.europeanaConfigured) "Configured (device-local)" else "Disabled · Key missing",
+                    )
+                    StatusRow("Community Backend", if (communityConfigured) "Configured" else "Optional (disabled)")
                     OutlinedButton(
                         onClick = onOpenCommunity,
                         shape = RoundedCornerShape(999.dp),
@@ -405,9 +447,10 @@ fun SettingsScreen(
 private fun SettingsCard(
     title: String,
     icon: ImageVector,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    KromaGlassCard {
+    KromaGlassCard(modifier = modifier) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -421,6 +464,123 @@ private fun SettingsCard(
             Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
         }
         content()
+    }
+}
+
+@Composable
+private fun ProviderApiKeyEditorBlock(
+    title: String,
+    helperText: String,
+    isConfigured: Boolean,
+    keyHint: String?,
+    inputTag: String,
+    toggleVisibilityTag: String,
+    saveTag: String,
+    removeTag: String,
+    statusTag: String,
+    onSave: (String) -> Unit,
+    onRemove: () -> Unit,
+) {
+    var draftKey by remember(title, isConfigured, keyHint) { mutableStateOf("") }
+    var showPlaintext by remember { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+            )
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (isConfigured) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                },
+                modifier = Modifier.semantics(mergeDescendants = true) {}.testTag(statusTag),
+            ) {
+                val badgeText = when {
+                    isConfigured && !keyHint.isNullOrBlank() && keyHint != "Configured" -> "Configured · $keyHint"
+                    isConfigured -> "Configured"
+                    else -> "Disabled"
+                }
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isConfigured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
+        Text(
+            text = helperText,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            value = draftKey,
+            onValueChange = { draftKey = it },
+            singleLine = true,
+            label = { Text(if (isConfigured) "Update API key" else "Enter API key") },
+            placeholder = { Text(if (isConfigured) "Paste new key to replace stored key" else "Paste API key") },
+            visualTransformation = if (showPlaintext) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Password,
+                imeAction = ImeAction.Done,
+            ),
+            trailingIcon = {
+                IconButton(
+                    onClick = { showPlaintext = !showPlaintext },
+                    modifier = Modifier.testTag(toggleVisibilityTag),
+                ) {
+                    Icon(
+                        imageVector = if (showPlaintext) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = if (showPlaintext) "Hide API key" else "Show API key",
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth().testTag(inputTag),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = {
+                    val trimmed = draftKey.trim()
+                    if (trimmed.isNotEmpty()) {
+                        onSave(trimmed)
+                        draftKey = ""
+                        showPlaintext = false
+                    }
+                },
+                enabled = draftKey.isNotBlank(),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.weight(1f).height(48.dp).testTag(saveTag),
+            ) {
+                Text(if (isConfigured) "Update Key" else "Save Key")
+            }
+            OutlinedButton(
+                onClick = {
+                    draftKey = ""
+                    showPlaintext = false
+                    onRemove()
+                },
+                enabled = isConfigured,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
+                modifier = Modifier.height(48.dp).testTag(removeTag),
+            ) {
+                Text("Remove")
+            }
+        }
     }
 }
 

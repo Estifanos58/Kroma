@@ -5,4 +5,6 @@
     <exclude domain="file" path="imports/" />
     <exclude domain="file" path="exports/" />
     <exclude domain="file" path="cache/" />
+    <exclude domain="sharedpref" path="kroma_secure_provider_keys.xml" />
+    <exclude domain="sharedpref" path="kroma_secure_session.xml" />
 </full-backup-content>

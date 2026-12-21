@@ -16,8 +16,11 @@ import com.example.data.provider.WikimediaApi
 import com.example.data.provider.WikimediaProvider
 import com.example.data.repository.CommunityRepository
 import com.example.data.repository.DownloadManagerRepository
+import com.example.data.repository.EncryptedProviderApiKeyStore
 import com.example.data.repository.EncryptedSessionTokenStore
+import com.example.data.repository.KeyedProviderType
 import com.example.data.repository.LocalLibraryRepository
+import com.example.data.repository.ProviderApiKeyStore
 import com.example.data.repository.WallpaperDiscoveryRepository
 import com.example.platform.media.MediaInspectorAndImporter
 import com.example.platform.notification.KromaNotificationHelper
@@ -45,11 +48,19 @@ class KromaContainer(context: Context) {
         .addConverterFactory(MoshiConverterFactory.create(moshi))
         .build()
 
+    val providerApiKeyStore: ProviderApiKeyStore = EncryptedProviderApiKeyStore(appContext)
+
     val openverseProvider = OpenverseProvider(retrofit("https://api.openverse.org/").create(OpenverseApi::class.java))
     val wikimediaProvider = WikimediaProvider(retrofit("https://commons.wikimedia.org/").create(WikimediaApi::class.java))
     val nasaProvider = NasaProvider(retrofit("https://images-api.nasa.gov/").create(NasaApi::class.java))
-    val smithsonianProvider = SmithsonianProvider(retrofit("https://api.si.edu/").create(SmithsonianApi::class.java))
-    val europeanaProvider = EuropeanaProvider(retrofit("https://api.europeana.eu/").create(EuropeanaApi::class.java))
+    val smithsonianProvider = SmithsonianProvider(
+        api = retrofit("https://api.si.edu/").create(SmithsonianApi::class.java),
+        apiKeyProvider = { providerApiKeyStore.getKey(KeyedProviderType.SMITHSONIAN) },
+    )
+    val europeanaProvider = EuropeanaProvider(
+        api = retrofit("https://api.europeana.eu/").create(EuropeanaApi::class.java),
+        apiKeyProvider = { providerApiKeyStore.getKey(KeyedProviderType.EUROPEANA) },
+    )
 
     val discoveryRepository = WallpaperDiscoveryRepository(
         providers = listOf(
@@ -71,6 +82,7 @@ class KromaContainer(context: Context) {
         favoriteDao = database.favoriteDao(),
         historyDao = database.historyDao(),
         downloadDao = database.downloadDao(),
+        screenWallpaperStateDao = database.screenWallpaperStateDao(),
     )
 
     val downloadManager = DownloadManagerRepository(

@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -303,15 +304,10 @@ class CollectionRotationAndUiTest {
                 LibraryScreen(
                     favorites = emptyList(),
                     downloads = emptyList(),
-                    downloadedWallpapers = emptyList(),
                     localMedia = emptyList(),
                     collections = listOf(col),
                     recentlyViewed = emptyList(),
                     recentlyApplied = emptyList(),
-                    playlists = emptyList(),
-                    schedule = null,
-                    rotationAmoledOnly = true,
-                    rotationAutoFetchAmoled = false,
                     favoriteIds = emptySet(),
                     onImportUris = {},
                     onWallpaperClick = {},
@@ -324,12 +320,7 @@ class CollectionRotationAndUiTest {
                     onRotateCollection = { rotated = it },
                     onExportCollectionsToUri = {},
                     onRestoreCollectionsFromUri = {},
-                    onSavePlaylistAndSchedule = { _, _ -> },
-                    onDeletePlaylist = {},
-                    onSetRotationAmoledOnly = {},
-                    onSetRotationAutoFetchAmoled = {},
-                    onAdvanceRotationNow = {},
-                    onToggleRotationPause = {},
+                    onOpenAutoRotation = {},
                     initialTab = 3,
                 )
             }
@@ -446,42 +437,71 @@ class CollectionRotationAndUiTest {
     }
 
     @Test
-    fun autoRotationScreen_togglesDistinctHomeAndLockAndSavesScheduleFlag() {
-        var savedSchedule: RotationSchedule? = null
-        val playlist = RotationPlaylist("col_dual", "Dual", false, listOf("w1", "w2", "w3", "w4"), emptySet(), 1L)
-        val schedule = RotationSchedule(
-            playlistId = "col_dual",
+    fun autoRotationScreen_displaysIndependentHomeAndLockCardsWithPreviewsElapsedAndNextRun() {
+        val now = 1_766_010_000_000L
+        val homeWp = testWallpaper("w1", "Home Sunset", localFilePath = null)
+        val lockWp = testWallpaper("w2", "Lock Nebula", localFilePath = null)
+        val homePl = RotationPlaylist("pl_h", "Home Mix", false, listOf("w1", "w2"), emptySet(), 1L)
+        val lockPl = RotationPlaylist("pl_l", "Lock Mix", true, listOf("w2", "w1"), emptySet(), 1L)
+        val homeSchedule = RotationSchedule(
+            slotId = com.example.platform.scheduling.RotationScheduler.SLOT_HOME,
+            playlistId = "pl_h",
             enabled = true,
             paused = false,
-            target = WallpaperTarget.BOTH,
+            target = WallpaperTarget.HOME,
             interval = RotationInterval.DAILY,
             wifiOnlyDownloads = true,
             batterySavingOnly = true,
             chargingOnly = false,
-            avoidRecentCount = 4,
-            recentAppliedIds = emptyList(),
-            lastAppliedId = null,
-            lastAppliedAt = null,
-            nextApproximateRunAt = null,
-            distinctHomeAndLock = false,
+            avoidRecentCount = 3,
+            recentAppliedIds = listOf("w1"),
+            lastAppliedId = "w1",
+            lastAppliedAt = now - 2 * 3_600_000L,
+            configuredAt = now - 2 * 3_600_000L,
+            nextApproximateRunAt = now + 22 * 3_600_000L,
+        )
+        val lockSchedule = RotationSchedule(
+            slotId = com.example.platform.scheduling.RotationScheduler.SLOT_LOCK,
+            playlistId = "pl_l",
+            enabled = true,
+            paused = false,
+            target = WallpaperTarget.LOCK,
+            interval = RotationInterval.ONE_HOUR,
+            wifiOnlyDownloads = true,
+            batterySavingOnly = false,
+            chargingOnly = false,
+            avoidRecentCount = 2,
+            recentAppliedIds = listOf("w2"),
+            lastAppliedId = "w2",
+            lastAppliedAt = now - 15 * 60_000L,
+            configuredAt = now - 15 * 60_000L,
+            nextApproximateRunAt = now + 45 * 60_000L,
         )
 
         composeRule.setContent {
             KromaTheme(themeMode = ThemeMode.AMOLED, dynamicColor = false) {
                 AutoRotationScreen(
-                    localItems = listOf(
-                        testWallpaper("w1", "One"),
-                        testWallpaper("w2", "Two"),
-                        testWallpaper("w3", "Three"),
-                        testWallpaper("w4", "Four"),
+                    localItems = listOf(homeWp, lockWp),
+                    playlists = listOf(homePl, lockPl),
+                    schedule = homeSchedule,
+                    lockSchedule = lockSchedule,
+                    homeState = com.example.domain.model.ScreenWallpaperState(
+                        screen = WallpaperTarget.HOME,
+                        currentWallpaperId = "w1",
+                        lastSetAt = now - 2 * 3_600_000L,
                     ),
-                    playlists = listOf(playlist),
-                    schedule = schedule,
+                    lockState = com.example.domain.model.ScreenWallpaperState(
+                        screen = WallpaperTarget.LOCK,
+                        currentWallpaperId = "w2",
+                        lastSetAt = now - 15 * 60_000L,
+                    ),
+                    allWallpapers = listOf(homeWp, lockWp),
+                    nowMsProvider = { now },
                     amoledOnly = false,
                     autoFetchAmoled = false,
                     onSetAmoledOnly = {},
                     onSetAutoFetchAmoled = {},
-                    onSave = { _, sch -> savedSchedule = sch },
+                    onSave = { _, _ -> },
                     onDeletePlaylist = {},
                     onAdvanceNow = {},
                     onTogglePause = {},
@@ -490,16 +510,17 @@ class CollectionRotationAndUiTest {
             }
         }
 
-        composeRule.onNodeWithTag("auto_rotation_screen")
-            .performScrollToNode(hasTestTag("auto_rotation_distinct_home_lock_switch"))
-        composeRule.onNodeWithTag("auto_rotation_distinct_home_lock_switch").performClick()
+        composeRule.onNodeWithTag("home_wallpaper_preview").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Home Sunset").assertIsDisplayed()
+        composeRule.onNodeWithText("Last set: 2h ago").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_next_rotation").assertIsDisplayed()
 
         composeRule.onNodeWithTag("auto_rotation_screen")
-            .performScrollToNode(hasTestTag("auto_rotation_save_button"))
-        composeRule.onNodeWithTag("auto_rotation_save_button").performClick()
-
-        assertTrue(savedSchedule?.distinctHomeAndLock == true)
-        assertEquals(WallpaperTarget.BOTH, savedSchedule?.target)
+            .performScrollToNode(hasTestTag("rotation_slot_lock"))
+        composeRule.onNodeWithTag("lock_wallpaper_preview").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Lock Nebula").assertIsDisplayed()
+        composeRule.onNodeWithText("Last set: 15m ago").assertIsDisplayed()
+        composeRule.onNodeWithTag("lock_next_rotation").assertIsDisplayed()
     }
 
     @Test
@@ -699,6 +720,8 @@ class CollectionRotationAndUiTest {
 
         // Starts on Home Screen slot
         composeRule.onNodeWithTag("rotation_slot_home").assertIsDisplayed()
+        composeRule.onNodeWithTag("auto_rotation_screen")
+            .performScrollToNode(hasTestTag("rotation_slot_lock"))
         composeRule.onNodeWithTag("rotation_slot_lock").assertIsDisplayed()
         composeRule.onNodeWithTag("auto_rotation_screen")
             .performScrollToNode(hasTestTag("auto_rotation_save_button"))
@@ -708,10 +731,8 @@ class CollectionRotationAndUiTest {
         composeRule.onNodeWithTag("auto_rotation_screen")
             .performScrollToNode(hasTestTag("rotation_slot_lock"))
         composeRule.onNodeWithTag("rotation_slot_lock").performClick()
-        composeRule.onNodeWithTag("auto_rotation_screen")
-            .performScrollToNode(hasTestTag("auto_rotation_counting_from"))
-        composeRule.onNodeWithTag("auto_rotation_counting_from").assertIsDisplayed()
-        composeRule.onNodeWithTag("auto_rotation_rotate_now_button").performClick()
+        composeRule.onNodeWithTag("lock_counting_from").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("lock_rotate_now_button").performScrollTo().performClick()
         assertEquals(com.example.platform.scheduling.RotationScheduler.SLOT_LOCK, rotatedSlotId)
 
         // Change Lock interval to 3 hours and save ONLY Lock slot

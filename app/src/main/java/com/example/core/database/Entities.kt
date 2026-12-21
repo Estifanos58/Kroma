@@ -166,6 +166,13 @@ data class RotationScheduleEntity(
     val configuredAt: Long? = null,
 )
 
+@Entity(tableName = "screen_wallpaper_state")
+data class ScreenWallpaperStateEntity(
+    @PrimaryKey val screen: String,
+    val currentWallpaperId: String? = null,
+    val lastSetAt: Long? = null,
+)
+
 @Entity(tableName = "blocked_users")
 data class BlockedUserEntity(
     @PrimaryKey val userId: String,

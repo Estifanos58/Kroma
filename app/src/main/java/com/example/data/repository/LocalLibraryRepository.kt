@@ -13,12 +13,15 @@ import com.example.core.database.HistoryEntity
 import com.example.core.database.KromaDatabase
 import com.example.core.database.LocalMediaDao
 import com.example.core.database.LocalMediaEntity
+import com.example.core.database.ScreenWallpaperStateDao
+import com.example.core.database.ScreenWallpaperStateEntity
 import com.example.core.database.WallpaperDao
 import com.example.data.local.toDomain
 import com.example.data.local.toEntity
 import com.example.data.local.toWallpaper
 import com.example.domain.model.HistoryType
 import com.example.domain.model.LocalMedia
+import com.example.domain.model.ScreenWallpaperState
 import com.example.domain.model.UserCollection
 import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperTarget
@@ -26,6 +29,7 @@ import com.example.platform.media.MediaInspectorAndImporter
 import com.example.platform.wallpaper.WallpaperApplyManager
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -41,10 +45,19 @@ class LocalLibraryRepository(
     private val historyDao: HistoryDao,
     private val downloadDao: DownloadDao? = null,
     private val database: KromaDatabase? = null,
+    private val screenWallpaperStateDao: ScreenWallpaperStateDao? = database?.screenWallpaperStateDao(),
 ) {
     val allWallpapers: Flow<List<Wallpaper>> = wallpaperDao.observeAll().map { list -> list.map { it.toDomain() } }
     val allLocalMedia: Flow<List<LocalMedia>> = localMediaDao.observeAll().map { list -> list.map { it.toDomain() } }
     val favoriteIds: Flow<Set<String>> = favoriteDao.observeAll().map { list -> list.map { it.mediaId }.toSet() }
+
+    val homeWallpaperState: Flow<ScreenWallpaperState> =
+        (screenWallpaperStateDao?.observeByScreen(WallpaperTarget.HOME.name) ?: flowOf(null))
+            .map { it?.toDomain() ?: ScreenWallpaperState(screen = WallpaperTarget.HOME) }
+
+    val lockWallpaperState: Flow<ScreenWallpaperState> =
+        (screenWallpaperStateDao?.observeByScreen(WallpaperTarget.LOCK.name) ?: flowOf(null))
+            .map { it?.toDomain() ?: ScreenWallpaperState(screen = WallpaperTarget.LOCK) }
 
     val favoriteWallpapers: Flow<List<Wallpaper>> = combine(
         favoriteDao.observeAll(),
@@ -131,9 +144,48 @@ class LocalLibraryRepository(
         historyDao.insert(HistoryEntity(mediaId = wallpaper.id, type = HistoryType.VIEWED.name, timestamp = System.currentTimeMillis()))
     }
 
-    suspend fun recordApplied(wallpaper: Wallpaper, target: WallpaperTarget) {
-        wallpaperDao.upsert(wallpaper.toEntity())
-        historyDao.insert(HistoryEntity(mediaId = wallpaper.id, type = HistoryType.APPLIED.name, target = target.name, timestamp = System.currentTimeMillis()))
+    suspend fun recordApplied(
+        wallpaper: Wallpaper,
+        target: WallpaperTarget,
+        timestamp: Long = System.currentTimeMillis(),
+    ) {
+        runInTransaction {
+            wallpaperDao.upsert(wallpaper.toEntity())
+            historyDao.insert(
+                HistoryEntity(
+                    mediaId = wallpaper.id,
+                    type = HistoryType.APPLIED.name,
+                    target = target.name,
+                    timestamp = timestamp,
+                ),
+            )
+            updateScreenWallpaperState(target, wallpaper.id, timestamp)
+        }
+    }
+
+    suspend fun updateScreenWallpaperState(
+        target: WallpaperTarget,
+        wallpaperId: String,
+        timestamp: Long = System.currentTimeMillis(),
+    ) {
+        val dao = screenWallpaperStateDao ?: return
+        when (target) {
+            WallpaperTarget.HOME -> {
+                dao.upsert(ScreenWallpaperStateEntity(WallpaperTarget.HOME.name, wallpaperId, timestamp))
+            }
+            WallpaperTarget.LOCK -> {
+                dao.upsert(ScreenWallpaperStateEntity(WallpaperTarget.LOCK.name, wallpaperId, timestamp))
+            }
+            WallpaperTarget.BOTH -> {
+                dao.upsert(ScreenWallpaperStateEntity(WallpaperTarget.HOME.name, wallpaperId, timestamp))
+                dao.upsert(ScreenWallpaperStateEntity(WallpaperTarget.LOCK.name, wallpaperId, timestamp))
+            }
+        }
+    }
+
+    suspend fun getScreenWallpaperState(screen: WallpaperTarget): ScreenWallpaperState? {
+        if (screen == WallpaperTarget.BOTH) return null
+        return screenWallpaperStateDao?.getByScreen(screen.name)?.toDomain()
     }
 
     suspend fun saveLocalMedia(entity: LocalMediaEntity, dominantColorHex: String? = null) {

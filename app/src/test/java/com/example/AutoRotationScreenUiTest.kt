@@ -5,6 +5,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import com.example.domain.model.RotationInterval
 import com.example.domain.model.RotationPlaylist
@@ -76,10 +77,13 @@ class AutoRotationScreenUiTest {
             }
         }
 
-        composeRule.onNodeWithTag("auto_rotation_status_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("auto_rotation_missing_playlist_warning").assertIsDisplayed()
-        composeRule.onNodeWithTag("auto_rotation_rotate_now_button").performClick()
+        composeRule.onNodeWithTag("rotation_slot_home").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_rotate_now_button").performScrollTo().performClick()
         assertTrue(rotateNowClicked)
+
+        composeRule.onNodeWithTag("auto_rotation_screen")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("auto_rotation_missing_playlist_warning"))
+        composeRule.onNodeWithTag("auto_rotation_missing_playlist_warning").assertIsDisplayed()
 
         composeRule.onNodeWithTag("auto_rotation_screen")
             .performScrollToNode(androidx.compose.ui.test.hasTestTag("auto_rotation_window_22_7"))

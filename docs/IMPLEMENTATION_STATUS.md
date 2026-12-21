@@ -67,10 +67,22 @@
 - Tightened `NasaRightsEvaluator` to stop granting `pdm` solely from `meta.center`/keyword heuristics and reject non-NASA `secondaryCreator` values.
 - Added `backend/supabase/migrations/004_worker_security_atomic.sql` and `backend/worker/quota.js`: strictly require `SUPABASE_SERVICE_ROLE_KEY` (zero anon fallback), enforce `isAccountActive(profile)` across all authenticated endpoints, use advisory-locked `kroma_reserve_upload_session` RPC for concurrency-safe quota/storage admission, and paginate PostgREST storage sums via `Range` headers (`STORAGE_PAGE_SIZE = 500`) when falling back pre-004.
 
-## Optional Configuration (.env / AI Studio Secrets)
-Keyless providers work immediately with no configuration. Configure optional secrets via `.env` / AI Studio Secrets panel (see `.env.example`):
-- `SMITHSONIAN_API_KEY` (free `api.data.gov` key)
-- `EUROPEANA_API_KEY` (free Europeana key)
+### 11. Independent Home/Lock Wallpaper State, Scheduling & Consolidated Auto-Rotation UI
+- Added `.env.example` for optional Secrets Gradle Plugin keys and fixed `SettingsScreen.kt` trailing-lambda compilation errors.
+- Added `ScreenWallpaperState`, `ScreenWallpaperStateEntity` (`screen_wallpaper_state` Room table), `ScreenWallpaperStateDao`, and `KromaDatabase` v4 with `MIGRATION_3_4` backfilling Home and Lock state from `rotation_schedule` and `history`.
+- Updated `LocalLibraryRepository.recordApplied` (inside `withTransaction`) and `RotationExecutor` so every manual or automatic wallpaper application persists `currentWallpaperId` and `lastSetAt` only for the affected screen(s).
+- Added `partialError` reporting on `ApplyWallpaperResult.Success` and `RotationExecutionOutcome.Applied` so when a `BOTH` operation succeeds on Home and fails on Lock, the successful Home state, history, and widget update are preserved without corrupting Lock state.
+- Refactored `RotationScheduler` and `RotationExecutor` so Home (`SLOT_HOME` / `UNIQUE_WORK_HOME`) and Lock (`SLOT_LOCK` / `UNIQUE_WORK_LOCK`) run independent WorkManager lifecycles, next-run calculations, and manual **Rotate Now** timer resets (`resetActiveTimerOnManualRun = true`) while `RotationLogic.resolveScheduleForSave` preserves active countdowns when editing unrelated settings.
+- Redesigned `AutoRotationScreen.kt` with separate Home and Lock status cards, current wallpaper previews, elapsed time since last set, next rotation ETA, per-screen quick actions, and simplified configuration; removed duplicated inline rotation controls from `SettingsScreen.kt` and removed the legacy Auto Changer tab (`PlaylistManagerSection.kt`) from `LibraryScreen.kt`, routing cleanly to `AutoRotationScreen`.
+
+### 12. Device-Local Encrypted Provider API Keys (AI Studio Build Compatible)
+- Added `ProviderApiKeyStore.kt` with `EncryptedProviderApiKeyStore` (Android Keystore AES-256-GCM in `MODE_PRIVATE` `SharedPreferences`, excluded from `backup_rules.xml` and `data_extraction_rules.xml`) and `InMemoryProviderApiKeyStore` for tests.
+- Updated `SmithsonianProvider` and `EuropeanaProvider` to read keys dynamically from `ProviderApiKeyStore` at request time instead of `BuildConfig` or `process.env`, keeping both integrations disabled (`isConfigured == false`) whenever keys are absent and enabling/updating/disabling at runtime without app restart.
+- Removed `SMITHSONIAN_API_KEY` and `EUROPEANA_API_KEY` from `app/build.gradle.kts` `BuildConfig` fields and `.env.example`.
+- Added **Settings > Provider API Keys** in `SettingsScreen.kt` (backed by `KromaMainViewModel` and `MainActivity`) with masked key inputs, visibility toggle, Save/Update, and Remove actions, ensuring keys are never hardcoded, logged, or sent to any cloud backend.
+
+## Optional Configuration (.env / Community Backend)
+Keyless providers (Openverse, Wikimedia Commons, NASA) work immediately with no configuration. Optional Smithsonian and Europeana API keys are entered and stored locally on-device under **Settings > Provider API Keys**. Community Backend (Supabase & Cloudflare Worker) remains optional and disabled unless explicitly configured:
 - `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `COMMUNITY_WORKER_URL`, `COMMUNITY_UPLOADS_ENABLED=true`
 
 ### Community Backend Deployment Steps
@@ -83,27 +95,31 @@ All checks executed in this session after the final code edits:
 - **`node --check backend/worker/index.js && node --check backend/worker/quota.js`**: Passed (exit code 0).
 - **`node --test backend/worker/index.test.mjs`**: **14 tests, 14 passed, 0 failed** (covers fail-closed `/api/status` & quota checks, terms validation, pending-session quota counting, PUT/finalize expiry, streaming byte-limit overflow cleanup, public media access block for `HIDDEN`/`REJECTED`, `APPROVE` rollback on DB failure, idempotent finalize recovery, DB-first `DELETE`, missing `SUPABASE_SERVICE_ROLE_KEY` -> `503`, suspended/banned/missing account -> `403`, atomic `kroma_reserve_upload_session` RPC mapping, and multi-page `Range` storage pagination).
 - **`./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --no-daemon`**: `BUILD SUCCESSFUL` (exit code 0).
-- **Android Unit, Integration, Robolectric & Compose UI Tests**: **81 tests, 0 failures, 0 errors, 0 skipped**:
+- **Android Unit, Integration, Robolectric & Compose UI Tests**: **116 tests, 0 failures, 0 errors, 0 skipped**:
   - `AutoRotationScreenUiTest` (Compose UI / Robolectric SDK 36): 1 passed
+  - `CollectionRotationAndUiTest` (Room Migrations / Compose UI / Robolectric SDK 36): 12 passed
   - `CommunityRepositoryTest` (MockWebServer / Robolectric SDK 36): 4 passed
   - `DominantColorAndFilterTest` (Robolectric SDK 36): 4 passed
   - `ExampleRobolectricTest` (Robolectric SDK 36): 1 passed
   - `ExampleUnitTest`: 1 passed
   - `HomeFeedAndNetworkTest` (MockWebServer / Robolectric SDK 36): 4 passed
   - `HomeShelvesAndReadabilityUiTest` (Compose UI / Robolectric SDK 36): 2 passed
+  - `IndependentRotationRegressionTest` (Room v3→v4 Migration / Executor / WorkManager / Compose UI / Robolectric SDK 36): 8 passed
   - `KromaDomainPolicyTest`: 12 passed
   - `LibraryAndPlaylistUiTest` (Compose UI / Robolectric SDK 36): 2 passed
   - `LocalLibraryBackupIntegrationTest` (In-memory Room `withTransaction` / Robolectric SDK 36): 3 passed
   - `MediaImportLimitsTest` (Robolectric SDK 36): 3 passed
   - `MediaSignatureAndDownloadTest` (MockWebServer / Robolectric SDK 36): 3 passed
   - `NasaRightsValidationTest`: 4 passed
+  - `ParallaxMotionAndSliderTest` (Compose UI / Robolectric SDK 36): 5 passed
   - `PlaylistManagementTest`: 5 passed
   - `PreviewVsRenderedImageTest` (Robolectric SDK 36): 6 passed
   - `ProviderAdaptersTest` (MockWebServer): 3 passed
-  - `RotationWorkerTest` (Robolectric SDK 36): 9 passed
+  - `ProviderApiKeysTest` (MockWebServer / Compose UI / Robolectric SDK 36): 3 passed
+  - `RotationWorkerTest` (Robolectric SDK 36): 16 passed
   - `WallpaperCropMathTest`: 10 passed
   - `WallpaperFitPreviewUiTest` (Compose UI / Robolectric SDK 36): 4 passed
-- **Android Lint (`:app:lintDebug`)**: **0 errors, 86 warnings, 1 hint**.
+- **Android Lint (`:app:lintDebug`)**: `BUILD SUCCESSFUL` (0 errors).
 
 ## Known Blockers & Physical-Device / Live-Backend Verification
 - **Git commit/push & remote CI blocker**: This workspace does not contain a `.git` repository, so changes could not be committed or pushed to `main` and a live remote GitHub Actions run could not be observed from this environment.

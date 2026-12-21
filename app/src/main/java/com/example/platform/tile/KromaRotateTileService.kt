@@ -66,6 +66,7 @@ class KromaRotateTileService : TileService() {
                     ignoreEnabledState = true,
                     persistSchedule = false,
                     persistRotationProgress = true,
+                    resetActiveTimerOnManualRun = true,
                 )
             }.getOrElse { err ->
                 RotationExecutionOutcome.RetryLater(err.message ?: getString(R.string.qs_tile_rotate_error))

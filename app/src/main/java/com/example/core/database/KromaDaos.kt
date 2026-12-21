@@ -213,6 +213,21 @@ interface PlaylistDao {
 }
 
 @Dao
+interface ScreenWallpaperStateDao {
+    @Query("SELECT * FROM screen_wallpaper_state")
+    fun observeAll(): Flow<List<ScreenWallpaperStateEntity>>
+
+    @Query("SELECT * FROM screen_wallpaper_state WHERE screen = :screen LIMIT 1")
+    fun observeByScreen(screen: String): Flow<ScreenWallpaperStateEntity?>
+
+    @Query("SELECT * FROM screen_wallpaper_state WHERE screen = :screen LIMIT 1")
+    suspend fun getByScreen(screen: String): ScreenWallpaperStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: ScreenWallpaperStateEntity)
+}
+
+@Dao
 interface ModerationDao {
     @Query("SELECT * FROM blocked_users ORDER BY blockedAt DESC")
     fun observeBlockedUsers(): Flow<List<BlockedUserEntity>>

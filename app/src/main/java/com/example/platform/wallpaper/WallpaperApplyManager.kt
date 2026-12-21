@@ -27,7 +27,11 @@ import java.io.FileOutputStream
 import kotlin.math.max
 
 sealed class ApplyWallpaperResult {
-    data class Success(val message: String, val appliedTarget: WallpaperTarget) : ApplyWallpaperResult()
+    data class Success(
+        val message: String,
+        val appliedTarget: WallpaperTarget,
+        val partialError: String? = null,
+    ) : ApplyWallpaperResult()
     data class Error(val message: String) : ApplyWallpaperResult()
 }
 
@@ -212,12 +216,14 @@ class WallpaperApplyManager(private val context: Context) {
                         WallpaperTarget.BOTH,
                     )
                     homeRes.isSuccess -> ApplyWallpaperResult.Success(
-                        "Applied to Home screen only ($sizeTag). This device blocked direct Lock screen updates.",
-                        WallpaperTarget.HOME,
+                        message = "Applied to Home screen only ($sizeTag). This device blocked direct Lock screen updates.",
+                        appliedTarget = WallpaperTarget.HOME,
+                        partialError = lockRes.exceptionOrNull()?.message ?: "Device blocked direct Lock screen updates.",
                     )
                     lockRes.isSuccess -> ApplyWallpaperResult.Success(
-                        "Applied to Lock screen only ($sizeTag). This device blocked Home screen updates.",
-                        WallpaperTarget.LOCK,
+                        message = "Applied to Lock screen only ($sizeTag). This device blocked Home screen updates.",
+                        appliedTarget = WallpaperTarget.LOCK,
+                        partialError = homeRes.exceptionOrNull()?.message ?: "Device blocked Home screen updates.",
                     )
                     else -> ApplyWallpaperResult.Error(
                         combined.exceptionOrNull()?.message

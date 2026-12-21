@@ -18,10 +18,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DownloadEntity::class,
         PlaylistEntity::class,
         RotationScheduleEntity::class,
+        ScreenWallpaperStateEntity::class,
         BlockedUserEntity::class,
         ReportEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class KromaDatabase : RoomDatabase() {
@@ -32,6 +33,7 @@ abstract class KromaDatabase : RoomDatabase() {
     abstract fun historyDao(): HistoryDao
     abstract fun downloadDao(): DownloadDao
     abstract fun playlistDao(): PlaylistDao
+    abstract fun screenWallpaperStateDao(): ScreenWallpaperStateDao
     abstract fun moderationDao(): ModerationDao
 
     companion object {
@@ -52,13 +54,67 @@ abstract class KromaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS screen_wallpaper_state (
+                        screen TEXT NOT NULL PRIMARY KEY,
+                        currentWallpaperId TEXT,
+                        lastSetAt INTEGER
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO screen_wallpaper_state (screen, currentWallpaperId, lastSetAt)
+                    SELECT 'HOME', COALESCE(lastHomeAppliedId, lastAppliedId), lastAppliedAt
+                    FROM rotation_schedule
+                    WHERE id = 1 AND (COALESCE(lastHomeAppliedId, lastAppliedId) IS NOT NULL OR lastAppliedAt IS NOT NULL)
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO screen_wallpaper_state (screen, currentWallpaperId, lastSetAt)
+                    SELECT 'LOCK', COALESCE(lastLockAppliedId, lastAppliedId), lastAppliedAt
+                    FROM rotation_schedule
+                    WHERE id = 2 AND (COALESCE(lastLockAppliedId, lastAppliedId) IS NOT NULL OR lastAppliedAt IS NOT NULL)
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO screen_wallpaper_state (screen, currentWallpaperId, lastSetAt)
+                    SELECT 'LOCK', COALESCE(lastLockAppliedId, CASE WHEN target = 'BOTH' THEN lastAppliedId ELSE NULL END), lastAppliedAt
+                    FROM rotation_schedule
+                    WHERE id = 1 AND COALESCE(lastLockAppliedId, CASE WHEN target = 'BOTH' THEN lastAppliedId ELSE NULL END) IS NOT NULL
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO screen_wallpaper_state (screen, currentWallpaperId, lastSetAt)
+                    SELECT 'HOME', mediaId, timestamp FROM history
+                    WHERE type = 'APPLIED' AND (target = 'HOME' OR target = 'BOTH')
+                    ORDER BY timestamp DESC LIMIT 1
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO screen_wallpaper_state (screen, currentWallpaperId, lastSetAt)
+                    SELECT 'LOCK', mediaId, timestamp FROM history
+                    WHERE type = 'APPLIED' AND (target = 'LOCK' OR target = 'BOTH')
+                    ORDER BY timestamp DESC LIMIT 1
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): KromaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     KromaDatabase::class.java,
                     "kroma_local.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
             }
         }
     }

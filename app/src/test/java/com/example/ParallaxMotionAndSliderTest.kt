@@ -6,6 +6,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import com.example.domain.model.AppSettings
 import com.example.domain.model.LiveWallpaperConfig
@@ -129,17 +130,17 @@ class ParallaxMotionAndSliderTest {
             id = "m1",
             sourceUri = "file://${tempFile.absolutePath}",
             managedFilePath = tempFile.absolutePath,
-            posterPath = null,
             mediaType = MediaType.IMAGE,
             title = "Obsidian Ridge",
             mimeType = "image/jpeg",
             width = 1080,
             height = 2400,
-            durationMs = null,
-            fileSizeBytes = 4L,
-            sha256 = "abc",
+            durationMs = 0L,
+            sizeBytes = 4L,
             importedAt = 1L,
-            tags = emptyList(),
+            lastModifiedAt = 1L,
+            isManagedCopy = true,
+            isFavorite = false,
         )
 
         var lastEnabled = true
@@ -181,7 +182,7 @@ class ParallaxMotionAndSliderTest {
         assertFalse(lastBatterySaver)
 
         // Tap apply button
-        composeRule.onNodeWithTag("studio_apply_parallax_button").performClick()
+        composeRule.onNodeWithTag("studio_apply_parallax_button").performScrollTo().performClick()
         assertEquals(LiveWallpaperMode.PARALLAX_IMAGE, appliedConfig?.mode)
         assertEquals(0.35f, appliedConfig?.parallaxIntensity ?: -1f, 0.01f)
         assertTrue(appliedConfig?.parallaxEnabled == true)
@@ -211,9 +212,6 @@ class ParallaxMotionAndSliderTest {
                     onSetDownloadQuality = {},
                     onSetWifiOnly = {},
                     onSetPreferredTarget = {},
-                    onQuickSetAmoledRotation = { _, _ -> },
-                    onSetRotationAmoledOnly = {},
-                    onSetRotationAutoFetchAmoled = {},
                     onOpenAutoChanger = {},
                     onSetNotificationDownloads = {},
                     onSetNotificationDaily = {},
@@ -229,6 +227,11 @@ class ParallaxMotionAndSliderTest {
                 )
             }
         }
+
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("open_auto_changer_button"))
+        composeRule.onNodeWithTag("open_auto_changer_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_rotation_DAILY").assertDoesNotExist()
 
         composeRule.onNodeWithTag("settings_list")
             .performScrollToNode(hasTestTag("parallax_preset_100"))

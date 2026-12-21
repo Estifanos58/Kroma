@@ -5,6 +5,7 @@ import com.example.core.database.LocalMediaEntity
 import com.example.core.database.PlaylistEntity
 import com.example.core.database.ReportEntity
 import com.example.core.database.RotationScheduleEntity
+import com.example.core.database.ScreenWallpaperStateEntity
 import com.example.core.database.WallpaperEntity
 import com.example.domain.model.AvailabilityState
 import com.example.domain.model.DownloadRecord
@@ -16,6 +17,7 @@ import com.example.domain.model.ReportEntry
 import com.example.domain.model.RotationInterval
 import com.example.domain.model.RotationPlaylist
 import com.example.domain.model.RotationSchedule
+import com.example.domain.model.ScreenWallpaperState
 import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperOrientation
 import com.example.domain.model.WallpaperTarget
@@ -241,6 +243,21 @@ fun RotationSchedule.toEntity(slotIdOverride: Int = slotId): RotationScheduleEnt
     lastHomeAppliedId = lastHomeAppliedId,
     lastLockAppliedId = lastLockAppliedId,
     configuredAt = configuredAt,
+)
+
+fun ScreenWallpaperStateEntity.toDomain(): ScreenWallpaperState {
+    val target = runCatching { WallpaperTarget.valueOf(screen) }.getOrDefault(WallpaperTarget.HOME)
+    return ScreenWallpaperState(
+        screen = target,
+        currentWallpaperId = currentWallpaperId,
+        lastSetAt = lastSetAt,
+    )
+}
+
+fun ScreenWallpaperState.toEntity(): ScreenWallpaperStateEntity = ScreenWallpaperStateEntity(
+    screen = screen.name,
+    currentWallpaperId = currentWallpaperId,
+    lastSetAt = lastSetAt,
 )
 
 fun ReportEntity.toDomain(): ReportEntry = ReportEntry(

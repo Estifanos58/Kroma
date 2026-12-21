@@ -115,9 +115,13 @@ private fun KromaRootApp(
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val homeSchedule by viewModel.homeSchedule.collectAsStateWithLifecycle()
     val lockSchedule by viewModel.lockSchedule.collectAsStateWithLifecycle()
+    val homeWallpaperState by viewModel.homeWallpaperState.collectAsStateWithLifecycle()
+    val lockWallpaperState by viewModel.lockWallpaperState.collectAsStateWithLifecycle()
+    val allKnownWallpapers by viewModel.allKnownWallpapers.collectAsStateWithLifecycle()
     val schedule = homeSchedule
     val blockedUsers by viewModel.blockedUsers.collectAsStateWithLifecycle()
     val reports by viewModel.reports.collectAsStateWithLifecycle()
+    val providerKeysStatus by viewModel.providerKeysStatus.collectAsStateWithLifecycle()
     val communityUi by viewModel.community.ui.collectAsStateWithLifecycle()
     val communityAuth by viewModel.community.authState.collectAsStateWithLifecycle()
     val communityQuota by viewModel.community.quotaState.collectAsStateWithLifecycle()
@@ -253,6 +257,9 @@ private fun KromaRootApp(
             playlists = playlists,
             schedule = homeSchedule,
             lockSchedule = lockSchedule,
+            homeState = homeWallpaperState,
+            lockState = lockWallpaperState,
+            allWallpapers = allKnownWallpapers,
             amoledOnly = settings.rotationAmoledOnly,
             autoFetchAmoled = settings.rotationAutoFetchAmoled,
             onSetAmoledOnly = viewModel::setRotationAmoledOnly,
@@ -406,15 +413,10 @@ private fun KromaRootApp(
                         3 -> LibraryScreen(
                             favorites = favorites,
                             downloads = downloads,
-                            downloadedWallpapers = downloadedWallpapers,
                             localMedia = localMedia,
                             collections = collections,
                             recentlyViewed = recentlyViewed,
                             recentlyApplied = recentlyApplied,
-                            playlists = playlists,
-                            schedule = schedule,
-                            rotationAmoledOnly = settings.rotationAmoledOnly,
-                            rotationAutoFetchAmoled = settings.rotationAutoFetchAmoled,
                             favoriteIds = favoriteIds,
                             onImportUris = viewModel::importLocalUris,
                             onWallpaperClick = viewModel::openWallpaper,
@@ -430,29 +432,25 @@ private fun KromaRootApp(
                             },
                             onExportCollectionsToUri = viewModel::exportCollectionsToUri,
                             onRestoreCollectionsFromUri = viewModel::restoreCollectionsFromUri,
-                            onSavePlaylistAndSchedule = viewModel::savePlaylistAndSchedule,
-                            onDeletePlaylist = viewModel::deletePlaylist,
-                            onSetRotationAmoledOnly = viewModel::setRotationAmoledOnly,
-                            onSetRotationAutoFetchAmoled = viewModel::setRotationAutoFetchAmoled,
-                            onAdvanceRotationNow = viewModel::advanceRotationNow,
-                            onToggleRotationPause = viewModel::toggleRotationPause,
+                            onOpenAutoRotation = { showAutoRotation = true },
                             initialTab = libraryInitialTab,
                         )
                         4 -> SettingsScreen(
                             settings = settings,
                             schedule = schedule,
+                            lockSchedule = lockSchedule,
                             cacheBytes = ui.cacheBytes,
                             managedStorageBytes = ui.managedStorageBytes,
                             communityConfigured = viewModel.isBackendConfigured,
+                            providerKeysStatus = providerKeysStatus,
+                            onSaveProviderApiKey = viewModel::saveProviderApiKey,
+                            onRemoveProviderApiKey = viewModel::removeProviderApiKey,
                             onSetThemeMode = viewModel::setThemeMode,
                             onSetDynamicColor = viewModel::setDynamicColor,
                             onSetGridDensity = viewModel::setGridDensity,
                             onSetDownloadQuality = viewModel::setDownloadQuality,
                             onSetWifiOnly = viewModel::setWifiOnly,
                             onSetPreferredTarget = viewModel::setPreferredTarget,
-                            onQuickSetAmoledRotation = viewModel::quickSetAmoledRotation,
-                            onSetRotationAmoledOnly = viewModel::setRotationAmoledOnly,
-                            onSetRotationAutoFetchAmoled = viewModel::setRotationAutoFetchAmoled,
                             onOpenAutoChanger = { showAutoRotation = true },
                             onSetNotificationDownloads = viewModel::setNotificationDownloads,
                             onSetNotificationDaily = viewModel::setNotificationDaily,

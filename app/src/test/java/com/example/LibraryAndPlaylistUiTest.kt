@@ -7,15 +7,19 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import com.example.domain.model.RotationInterval
 import com.example.domain.model.RotationPlaylist
 import com.example.domain.model.RotationSchedule
+import com.example.domain.model.ThemeMode
 import com.example.domain.model.WallpaperTarget
 import com.example.feature.library.LibraryScreen
+import com.example.feature.rotation.AutoRotationScreen
 import com.example.ui.theme.KromaTheme
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,21 +34,17 @@ class LibraryAndPlaylistUiTest {
     val composeTestRule = createComposeRule()
 
     @Test
-    fun collectionsTab_showsBackupAndRestoreButtons() {
+    fun collectionsTab_showsBackupAndRestoreButtonsAndRoutesToAutoRotation() {
+        var autoRotationOpened = false
         composeTestRule.setContent {
             KromaTheme {
                 LibraryScreen(
                     favorites = emptyList(),
                     downloads = emptyList(),
-                    downloadedWallpapers = emptyList(),
                     localMedia = emptyList(),
                     collections = emptyList(),
                     recentlyViewed = emptyList(),
                     recentlyApplied = emptyList(),
-                    playlists = emptyList(),
-                    schedule = null,
-                    rotationAmoledOnly = true,
-                    rotationAutoFetchAmoled = false,
                     favoriteIds = emptySet(),
                     onImportUris = {},
                     onWallpaperClick = {},
@@ -55,16 +55,16 @@ class LibraryAndPlaylistUiTest {
                     onDeleteCollection = {},
                     onExportCollectionsToUri = {},
                     onRestoreCollectionsFromUri = {},
-                    onSavePlaylistAndSchedule = { _, _ -> },
-                    onDeletePlaylist = {},
-                    onSetRotationAmoledOnly = {},
-                    onSetRotationAutoFetchAmoled = {},
-                    onAdvanceRotationNow = {},
-                    onToggleRotationPause = {},
+                    onOpenAutoRotation = { autoRotationOpened = true },
                 )
             }
         }
         composeTestRule.waitForIdle()
+        // Consolidated Library has 5 tabs (no legacy tab 5 Auto Changer)
+        composeTestRule.onNodeWithTag("library_tab_5").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("library_open_auto_rotation_button").assertIsDisplayed().performClick()
+        assertTrue(autoRotationOpened)
+
         composeTestRule.onNodeWithTag("library_tab_3").performClick()
         composeTestRule.waitForIdle()
 
@@ -74,7 +74,7 @@ class LibraryAndPlaylistUiTest {
     }
 
     @Test
-    fun autoChangerTab_switchesPlaylistModeToSequentialAndSaves() {
+    fun autoRotationScreen_switchesPlaylistModeToSequentialAndSaves() {
         var savedPlaylist: RotationPlaylist? = null
         val playlist = RotationPlaylist(
             id = "pl_1",
@@ -88,7 +88,7 @@ class LibraryAndPlaylistUiTest {
             playlistId = "pl_1",
             enabled = true,
             paused = false,
-            target = WallpaperTarget.BOTH,
+            target = WallpaperTarget.HOME,
             interval = RotationInterval.DAILY,
             wifiOnlyDownloads = true,
             batterySavingOnly = true,
@@ -101,49 +101,33 @@ class LibraryAndPlaylistUiTest {
         )
 
         composeTestRule.setContent {
-            KromaTheme {
-                LibraryScreen(
-                    favorites = emptyList(),
-                    downloads = emptyList(),
-                    downloadedWallpapers = emptyList(),
-                    localMedia = emptyList(),
-                    collections = emptyList(),
-                    recentlyViewed = emptyList(),
-                    recentlyApplied = emptyList(),
+            KromaTheme(themeMode = ThemeMode.AMOLED, dynamicColor = false) {
+                AutoRotationScreen(
+                    localItems = emptyList(),
                     playlists = listOf(playlist),
                     schedule = schedule,
-                    rotationAmoledOnly = true,
-                    rotationAutoFetchAmoled = false,
-                    favoriteIds = emptySet(),
-                    onImportUris = {},
-                    onWallpaperClick = {},
-                    onToggleFavorite = {},
-                    onRemoveDownload = {},
-                    onDeleteLocalMedia = {},
-                    onCreateCollection = { _, _ -> },
-                    onDeleteCollection = {},
-                    onExportCollectionsToUri = {},
-                    onRestoreCollectionsFromUri = {},
-                    onSavePlaylistAndSchedule = { pl, _ -> savedPlaylist = pl },
+                    amoledOnly = true,
+                    autoFetchAmoled = false,
+                    onSetAmoledOnly = {},
+                    onSetAutoFetchAmoled = {},
+                    onSave = { pl, _ -> savedPlaylist = pl },
                     onDeletePlaylist = {},
-                    onSetRotationAmoledOnly = {},
-                    onSetRotationAutoFetchAmoled = {},
-                    onAdvanceRotationNow = {},
-                    onToggleRotationPause = {},
-                    initialTab = 5,
+                    onAdvanceNow = {},
+                    onTogglePause = {},
+                    onBack = {},
                 )
             }
         }
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("auto_rotation_screen")
+            .performScrollToNode(hasTestTag("auto_rotation_mode_sequential"))
         composeTestRule.onNodeWithText("Night OLED").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("auto_changer_list")
-            .performScrollToNode(hasTestTag("playlist_mode_sequential"))
-        composeTestRule.onNodeWithTag("playlist_mode_sequential").performClick()
+        composeTestRule.onNodeWithTag("auto_rotation_mode_sequential").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("playlist_mode_sequential").assertIsSelected()
-        composeTestRule.onNodeWithTag("auto_changer_list")
-            .performScrollToNode(hasTestTag("save_schedule_button"))
-        composeTestRule.onNodeWithTag("save_schedule_button").performClick()
+        composeTestRule.onNodeWithTag("auto_rotation_mode_sequential").assertIsSelected()
+        composeTestRule.onNodeWithTag("auto_rotation_screen")
+            .performScrollToNode(hasTestTag("auto_rotation_save_button"))
+        composeTestRule.onNodeWithTag("auto_rotation_save_button").performClick()
         composeTestRule.waitForIdle()
 
         assertNotNull(savedPlaylist)

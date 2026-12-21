@@ -36,9 +36,8 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-    // Optional provider & community backend config (defaults safely to empty/disabled for keyless local-first operation)
-    buildConfigField("String", "SMITHSONIAN_API_KEY", "\"${optionalConfig("SMITHSONIAN_API_KEY")}\"")
-    buildConfigField("String", "EUROPEANA_API_KEY", "\"${optionalConfig("EUROPEANA_API_KEY")}\"")
+    // Optional community backend config (defaults safely to empty/disabled for keyless local-first operation).
+    // Smithsonian and Europeana API keys are entered and stored on-device via Settings > Provider API Keys.
     buildConfigField("String", "SUPABASE_URL", "\"${optionalConfig("SUPABASE_URL")}\"")
     buildConfigField("String", "SUPABASE_ANON_KEY", "\"${optionalConfig("SUPABASE_ANON_KEY")}\"")
     buildConfigField("String", "COMMUNITY_WORKER_URL", "\"${optionalConfig("COMMUNITY_WORKER_URL")}\"")
