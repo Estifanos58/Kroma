@@ -129,9 +129,10 @@ class LocalLibraryRepository(
         historyDao.insert(HistoryEntity(mediaId = wallpaper.id, type = HistoryType.APPLIED.name, target = target.name, timestamp = System.currentTimeMillis()))
     }
 
-    suspend fun saveLocalMedia(entity: LocalMediaEntity) {
+    suspend fun saveLocalMedia(entity: LocalMediaEntity, dominantColorHex: String? = null) {
         localMediaDao.upsert(entity)
-        wallpaperDao.upsert(entity.toDomain().toWallpaper().toEntity())
+        val wp = entity.toDomain().toWallpaper().copy(dominantColor = dominantColorHex)
+        wallpaperDao.upsert(wp.toEntity())
     }
 
     suspend fun deleteLocalMedia(id: String, deleteManagedFile: Boolean = true) {
@@ -202,30 +203,157 @@ class LocalLibraryRepository(
         }
     }
 
+    data class RestoreSummary(
+        val collectionsRestored: Int,
+        val itemsLinked: Int,
+        val favoritesRestored: Int,
+        val format: String,
+    )
+
     suspend fun exportCollectionsMetadataJson(cols: List<UserCollection>, favIds: Set<String>): File {
+        val json = buildBackupJsonString(cols, favIds)
+        val dir = File(context.filesDir, "exports").apply { mkdirs() }
+        val file = File(dir, "kroma_collections_backup_${System.currentTimeMillis()}.json")
+        file.writeText(json)
+        return file
+    }
+
+    suspend fun buildBackupJsonString(
+        cols: List<UserCollection>? = null,
+        favIds: Set<String>? = null,
+    ): String {
+        val dbCols = collectionDao.getAllCollections()
+        val allRefs = collectionDao.getAllCrossRefs().groupBy { it.collectionId }
+        val allFavs = favIds ?: favoriteDao.getAll().map { it.mediaId }.toSet()
+
         val root = JSONObject().apply {
-            put("format", "kroma-library-metadata-v1")
+            put("format", "kroma-library-metadata-v2")
             put("exportedAt", System.currentTimeMillis())
-            put("favoriteCount", favIds.size)
-            put("favorites", JSONArray(favIds.toList()))
+            put("favoriteCount", allFavs.size)
+            put("favorites", JSONArray(allFavs.toList()))
             val colsArray = JSONArray()
-            cols.forEach { col ->
+            val colEntities = if (dbCols.isNotEmpty() || cols == null) {
+                dbCols
+            } else {
+                cols.map {
+                    CollectionEntity(
+                        id = it.id,
+                        name = it.name,
+                        description = it.description,
+                        createdAt = it.createdAt,
+                        updatedAt = it.updatedAt,
+                        sortOrder = it.sortOrder,
+                        isSystemCollection = it.isSystemCollection,
+                    )
+                }
+            }
+            colEntities.forEach { col ->
+                val refs = allRefs[col.id].orEmpty().sortedBy { it.sortOrder }
                 colsArray.put(
                     JSONObject().apply {
                         put("id", col.id)
                         put("name", col.name)
                         put("description", col.description)
-                        put("itemCount", col.itemCount)
+                        put("createdAt", col.createdAt)
                         put("updatedAt", col.updatedAt)
+                        put("sortOrder", col.sortOrder)
+                        put("isSystemCollection", col.isSystemCollection)
+                        put("itemCount", refs.size)
+                        put("itemIds", JSONArray(refs.map { it.mediaId }))
                     },
                 )
             }
             put("collections", colsArray)
         }
-        val dir = File(context.filesDir, "exports").apply { mkdirs() }
-        val file = File(dir, "kroma_collections_backup_${System.currentTimeMillis()}.json")
-        file.writeText(root.toString(2))
-        return file
+        return root.toString(2)
+    }
+
+    /**
+     * Non-destructively merges a kroma-library-metadata-v1 or v2 backup JSON into Room.
+     * Existing collections, favorites, and member items are preserved and merged idempotently.
+     */
+    suspend fun importCollectionsMetadataJson(jsonString: String): Result<RestoreSummary> = runCatching {
+        val root = JSONObject(jsonString)
+        val format = root.optString("format", "").trim()
+        require(format == "kroma-library-metadata-v1" || format == "kroma-library-metadata-v2") {
+            "Unsupported backup format: '${format.ifBlank { "missing" }}'."
+        }
+
+        val now = System.currentTimeMillis()
+        var favoritesRestored = 0
+        val favArray = root.optJSONArray("favorites")
+        if (favArray != null) {
+            for (i in 0 until favArray.length()) {
+                val mediaId = favArray.optString(i).trim()
+                if (mediaId.isBlank()) continue
+                if (!favoriteDao.isFavorite(mediaId)) {
+                    val sourceType = mediaId.substringBefore(":", "restored")
+                    favoriteDao.insert(FavoriteEntity(mediaId, sourceType, now))
+                    localMediaDao.setFavorite(mediaId, true)
+                    favoritesRestored++
+                }
+            }
+        }
+
+        var collectionsRestored = 0
+        var itemsLinked = 0
+        val colsArray = root.optJSONArray("collections")
+        if (colsArray != null) {
+            val existingByName = collectionDao.getAllCollections().associateBy { it.name.lowercase() }.toMutableMap()
+            for (i in 0 until colsArray.length()) {
+                val obj = colsArray.optJSONObject(i) ?: continue
+                val rawName = obj.optString("name").trim()
+                if (rawName.isBlank()) continue
+                val rawId = obj.optString("id").trim().ifBlank { UUID.randomUUID().toString() }
+                val desc = obj.optString("description", "").trim()
+                val createdAt = obj.optLong("createdAt", now).takeIf { it > 0L } ?: now
+                val updatedAt = obj.optLong("updatedAt", now).takeIf { it > 0L } ?: now
+                val sortOrder = obj.optInt("sortOrder", i)
+                val isSystem = obj.optBoolean("isSystemCollection", false)
+
+                val existingById = collectionDao.getCollectionById(rawId)
+                val matchedExisting = existingById ?: existingByName[rawName.lowercase()]
+                val targetId = matchedExisting?.id ?: rawId
+
+                if (matchedExisting == null) {
+                    val entity = CollectionEntity(
+                        id = targetId,
+                        name = rawName,
+                        description = desc,
+                        createdAt = createdAt,
+                        updatedAt = updatedAt,
+                        sortOrder = sortOrder,
+                        isSystemCollection = isSystem,
+                    )
+                    collectionDao.upsertCollection(entity)
+                    existingByName[rawName.lowercase()] = entity
+                    collectionsRestored++
+                }
+
+                val itemIds = obj.optJSONArray("itemIds")
+                if (itemIds != null) {
+                    for (j in 0 until itemIds.length()) {
+                        val mediaId = itemIds.optString(j).trim()
+                        if (mediaId.isBlank()) continue
+                        collectionDao.addItem(
+                            CollectionItemCrossRef(
+                                collectionId = targetId,
+                                mediaId = mediaId,
+                                addedAt = now,
+                                sortOrder = j,
+                            ),
+                        )
+                        itemsLinked++
+                    }
+                }
+            }
+        }
+        RestoreSummary(
+            collectionsRestored = collectionsRestored,
+            itemsLinked = itemsLinked,
+            favoritesRestored = favoritesRestored,
+            format = format,
+        )
     }
 
     fun computeCacheSizeBytes(): Long = directorySize(context.cacheDir)

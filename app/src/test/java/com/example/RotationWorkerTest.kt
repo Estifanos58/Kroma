@@ -23,15 +23,18 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.time.ZoneId
-import java.time.ZonedDateTime
+import java.util.Calendar
+import java.util.TimeZone
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class RotationWorkerTest {
 
-    private val utc = ZoneId.of("UTC")
-    private val noonMs = ZonedDateTime.of(2026, 12, 21, 12, 0, 0, 0, utc).toInstant().toEpochMilli()
+    private val utc = TimeZone.getTimeZone("UTC")
+    private val noonMs = Calendar.getInstance(utc).apply {
+        set(2026, Calendar.DECEMBER, 21, 12, 0, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
 
     @Test
     fun `buildPeriodicRequest configures daily and hourly WorkManager intervals and constraints`() {
@@ -76,7 +79,7 @@ class RotationWorkerTest {
                 notifyApplied = { _, title -> notifiedTitle = title },
                 refreshWidget = { title, _ -> widgetTitle = title },
                 nowMs = { noonMs },
-                zoneId = utc,
+                timeZone = utc,
             ),
         )
 
@@ -118,7 +121,7 @@ class RotationWorkerTest {
                 notifyApplied = { _, _ -> },
                 refreshWidget = { _, _ -> },
                 nowMs = { noonMs },
-                zoneId = utc,
+                timeZone = utc,
             ),
         )
 
@@ -152,7 +155,7 @@ class RotationWorkerTest {
                 notifyApplied = { _, _ -> },
                 refreshWidget = { _, _ -> },
                 nowMs = { noonMs },
-                zoneId = utc,
+                timeZone = utc,
             ),
         )
 
@@ -169,7 +172,10 @@ class RotationWorkerTest {
             windowEndHour = 20,
         )
         var applyCalled = false
-        val nightMs = ZonedDateTime.of(2026, 12, 21, 22, 0, 0, 0, utc).toInstant().toEpochMilli()
+        val nightMs = Calendar.getInstance(utc).apply {
+            set(2026, Calendar.DECEMBER, 21, 22, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
 
         val executor = RotationExecutor(
             RotationDependencies(
@@ -189,14 +195,17 @@ class RotationWorkerTest {
                 notifyApplied = { _, _ -> },
                 refreshWidget = { _, _ -> },
                 nowMs = { nightMs },
-                zoneId = utc,
+                timeZone = utc,
             ),
         )
 
         val outcome = executor.execute()
         assertFalse(applyCalled)
         assertTrue(outcome is RotationExecutionOutcome.Skipped)
-        val expectedMorning = ZonedDateTime.of(2026, 12, 22, 8, 0, 0, 0, utc).toInstant().toEpochMilli()
+        val expectedMorning = Calendar.getInstance(utc).apply {
+            set(2026, Calendar.DECEMBER, 22, 8, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
         assertEquals(expectedMorning, savedSchedule?.nextApproximateRunAt)
     }
 
@@ -217,7 +226,7 @@ class RotationWorkerTest {
                 notifyApplied = { _, _ -> },
                 refreshWidget = { _, _ -> },
                 nowMs = { noonMs },
-                zoneId = utc,
+                timeZone = utc,
             ),
         )
         assertTrue(pausedExecutor.execute() is RotationExecutionOutcome.Skipped)
@@ -237,7 +246,7 @@ class RotationWorkerTest {
                 notifyApplied = { _, _ -> },
                 refreshWidget = { _, _ -> },
                 nowMs = { noonMs },
-                zoneId = utc,
+                timeZone = utc,
             ),
         )
         assertTrue(errorExecutor.execute() is RotationExecutionOutcome.RetryLater)

@@ -412,7 +412,7 @@ fun WallpaperEditorScreen(
 
     LaunchedEffect(sourceFile) {
         baseBitmap = withContext(Dispatchers.IO) {
-            WallpaperApplyManager.decodeBoundedBitmap(sourceFile, maxDimension = 960)
+            WallpaperApplyManager.decodeBoundedBitmapWithExif(sourceFile, maxDimension = 1280)
         }
     }
 

@@ -4,8 +4,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.Shader
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -20,6 +22,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import com.example.core.datastore.SettingsRepository
 import com.example.domain.model.LiveWallpaperConfig
 import com.example.domain.model.LiveWallpaperMode
+import com.example.platform.media.MediaInspectorAndImporter
 import com.example.platform.wallpaper.WallpaperApplyManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +31,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -36,7 +40,8 @@ import kotlin.math.roundToInt
  * 1) Muted, looping local video wallpapers powered by Media3 ExoPlayer.
  * 2) Lightweight sensor/scroll-driven parallax depth wallpapers for still images.
  *
- * Strictly releases player/sensor/bitmap resources when hidden or destroyed.
+ * Strictly releases player/sensor/bitmap resources when hidden or destroyed, and provides
+ * reliable video poster extraction + stylized obsidian fallback if video decoding fails.
  */
 class KromaLiveWallpaperService : WallpaperService() {
 
@@ -52,6 +57,7 @@ class KromaLiveWallpaperService : WallpaperService() {
         private var exoPlayer: ExoPlayer? = null
         private var config: LiveWallpaperConfig = LiveWallpaperConfig()
         private var loadJob: Job? = null
+        private var posterJob: Job? = null
         private var posterBitmap: Bitmap? = null
         private var visibleState: Boolean = false
         private var scrollOffsetX: Float = 0.5f
@@ -103,6 +109,8 @@ class KromaLiveWallpaperService : WallpaperService() {
 
         override fun onDestroy() {
             pauseAndReleaseResources()
+            loadJob?.cancel()
+            posterJob?.cancel()
             posterBitmap?.recycle()
             posterBitmap = null
             engineScope.cancel()
@@ -120,7 +128,7 @@ class KromaLiveWallpaperService : WallpaperService() {
                     if (file.exists()) {
                         startVideoPlayback(file)
                     } else {
-                        drawFallbackPoster()
+                        loadPosterOrGenerateAsync()
                     }
                 } else {
                     releasePlayer()
@@ -137,7 +145,7 @@ class KromaLiveWallpaperService : WallpaperService() {
 
             val player = ExoPlayer.Builder(applicationContext).build().apply {
                 // Strictly mute live wallpaper audio by default per Master Plan Section 2.4
-                volume = if (config.muted) 0f else 0f
+                volume = 0f
                 repeatMode = Player.REPEAT_MODE_ONE
                 setVideoSurfaceHolder(surfaceHolder)
 
@@ -155,8 +163,7 @@ class KromaLiveWallpaperService : WallpaperService() {
                     override fun onPlayerError(error: PlaybackException) {
                         // Graceful static poster fallback if codec/device cannot decode
                         releasePlayer()
-                        loadPosterBitmap()
-                        drawFallbackPoster()
+                        loadPosterOrGenerateAsync()
                     }
                 })
                 prepare()
@@ -165,13 +172,67 @@ class KromaLiveWallpaperService : WallpaperService() {
             exoPlayer = player
         }
 
+        private fun loadPosterOrGenerateAsync() {
+            posterJob?.cancel()
+            posterJob = engineScope.launch {
+                val loaded = withContext(Dispatchers.IO) {
+                    resolvePosterBitmap()
+                }
+                posterBitmap?.recycle()
+                posterBitmap = loaded
+                drawStaticOrParallaxFrame()
+            }
+        }
+
+        private fun resolvePosterBitmap(): Bitmap? {
+            // 1. Check explicit poster image path (never attempt BitmapFactory on video files)
+            if (config.posterPath.isNotBlank() && !isVideoFileName(config.posterPath)) {
+                val explicitPoster = File(config.posterPath)
+                if (explicitPoster.exists()) {
+                    WallpaperApplyManager.decodeBoundedBitmapWithExif(explicitPoster, maxDimension = 1920)
+                        ?.let { return it }
+                }
+            }
+
+            // 2. If mediaPath is a still image, decode directly with EXIF normalization
+            if (config.mediaPath.isNotBlank() && !isVideoFileName(config.mediaPath)) {
+                val imageFile = File(config.mediaPath)
+                if (imageFile.exists()) {
+                    WallpaperApplyManager.decodeBoundedBitmapWithExif(imageFile, maxDimension = 1920)
+                        ?.let { return it }
+                }
+            }
+
+            // 3. If mediaPath is a video, extract a cached poster frame lazily
+            if (config.mediaPath.isNotBlank() && isVideoFileName(config.mediaPath)) {
+                val videoFile = File(config.mediaPath)
+                if (videoFile.exists()) {
+                    val derivedPoster = File(
+                        File(applicationContext.filesDir, "posters").apply { mkdirs() },
+                        "fallback_${videoFile.nameWithoutExtension}.jpg",
+                    )
+                    if (!derivedPoster.exists()) {
+                        kotlinx.coroutines.runBlocking {
+                            MediaInspectorAndImporter.extractVideoPoster(videoFile, derivedPoster, maxDimension = 1280)
+                        }
+                    }
+                    if (derivedPoster.exists()) {
+                        WallpaperApplyManager.decodeBoundedBitmapWithExif(derivedPoster, maxDimension = 1920)
+                            ?.let { return it }
+                    }
+                }
+            }
+            return null
+        }
+
+        private fun isVideoFileName(path: String): Boolean {
+            val lower = path.lowercase()
+            return lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mkv") || lower.endsWith(".mov")
+        }
+
         private fun loadPosterBitmap() {
-            val targetPath = config.posterPath.ifBlank { config.mediaPath }
-            if (targetPath.isBlank()) return
-            val file = File(targetPath)
-            if (!file.exists()) return
             posterBitmap?.recycle()
-            posterBitmap = WallpaperApplyManager.decodeBoundedBitmap(file, maxDimension = 1920)
+            posterBitmap = resolvePosterBitmap()
         }
 
         private fun registerParallaxSensorIfAllowed() {
@@ -203,12 +264,15 @@ class KromaLiveWallpaperService : WallpaperService() {
             var canvas: Canvas? = null
             try {
                 canvas = holder.lockCanvas() ?: return
-                canvas.drawColor(Color.BLACK)
-                val bmp = posterBitmap
-                if (bmp == null || bmp.isRecycled) return
-
                 val w = canvas.width.toFloat()
                 val h = canvas.height.toFloat()
+                val bmp = posterBitmap
+                if (bmp == null || bmp.isRecycled) {
+                    drawGracefulObsidianFallback(canvas, w, h)
+                    return
+                }
+
+                canvas.drawColor(Color.BLACK)
                 val intensity = config.parallaxIntensity.coerceIn(0f, 1f)
                 val scalePad = 1f + intensity * 0.12f
                 val srcAspect = bmp.width.toFloat() / bmp.height.toFloat()
@@ -243,8 +307,16 @@ class KromaLiveWallpaperService : WallpaperService() {
             }
         }
 
-        private fun drawFallbackPoster() {
-            drawStaticOrParallaxFrame()
+        private fun drawGracefulObsidianFallback(canvas: Canvas, w: Float, h: Float) {
+            val grad = Paint().apply {
+                shader = LinearGradient(
+                    0f, 0f, w, h,
+                    intArrayOf(Color.rgb(5, 7, 12), Color.rgb(16, 28, 34), Color.rgb(10, 8, 22)),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            }
+            canvas.drawRect(0f, 0f, w, h, grad)
         }
 
         private fun pauseAndReleaseResources() {

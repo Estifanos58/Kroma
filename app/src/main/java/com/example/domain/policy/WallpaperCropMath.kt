@@ -1,7 +1,35 @@
 package com.example.domain.policy
 
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+
+/**
+ * Useful aspect presets for framing a wallpaper on phone screens.
+ * [EXACT_PHONE] matches the device's real display dimensions pixel-for-pixel.
+ */
+enum class CropPreset(val label: String, val ratioWidthToHeight: Float?) {
+    EXACT_PHONE("Exact", null),
+    RATIO_9_20("9:20", 9f / 20f),
+    RATIO_9_16("9:16", 9f / 16f),
+    SQUARE_1_1("1:1", 1f),
+    ;
+
+    fun targetDimensions(screenWidthPx: Int, screenHeightPx: Int): Pair<Int, Int> {
+        val w = screenWidthPx.coerceAtLeast(1)
+        val h = screenHeightPx.coerceAtLeast(1)
+        val targetRatio = ratioWidthToHeight ?: return w to h
+        val isLandscape = w > h
+        val effectiveRatio = if (isLandscape && targetRatio < 1f) 1f / targetRatio else targetRatio
+        return if (w.toFloat() / h.toFloat() > effectiveRatio) {
+            // Screen is wider than preset ratio: fit height
+            (h * effectiveRatio).roundToInt().coerceAtLeast(1) to h
+        } else {
+            // Screen is taller than preset ratio: fit width
+            w to (w / effectiveRatio).roundToInt().coerceAtLeast(1)
+        }
+    }
+}
 
 /**
  * Immutable normalized crop parameters shared identically by the Compose WYSIWYG preview
@@ -56,6 +84,18 @@ data class PreviewTransform(
 )
 
 object WallpaperCropMath {
+
+    const val MIN_HIGH_RES_CAP = 2560
+    const val MAX_HIGH_RES_CAP = 4096
+
+    /**
+     * Returns a memory-safe decode/render ceiling scaled to the device's actual screen resolution.
+     * Ensures QHD+ / 4K phones are never unnecessarily downsampled to 2560px while preventing OOM.
+     */
+    fun computeSafeMaxDimension(targetWidthPx: Int, targetHeightPx: Int): Int {
+        val longest = max(targetWidthPx.coerceAtLeast(1), targetHeightPx.coerceAtLeast(1))
+        return longest.coerceIn(MIN_HIGH_RES_CAP, MAX_HIGH_RES_CAP)
+    }
 
     fun computePreviewTransform(
         srcWidth: Float,
@@ -169,7 +209,7 @@ object WallpaperCropMath {
     fun computeOutputDimensions(
         targetWidthPx: Int,
         targetHeightPx: Int,
-        maxDimension: Int = 2560,
+        maxDimension: Int = computeSafeMaxDimension(targetWidthPx, targetHeightPx),
     ): Pair<Int, Int> {
         val w = targetWidthPx.coerceAtLeast(1)
         val h = targetHeightPx.coerceAtLeast(1)
@@ -177,5 +217,41 @@ object WallpaperCropMath {
         if (longest <= maxDimension) return w to h
         val scale = maxDimension.toFloat() / longest.toFloat()
         return (w * scale).roundToInt().coerceAtLeast(1) to (h * scale).roundToInt().coerceAtLeast(1)
+    }
+
+    /**
+     * Returns true when cropping this source bitmap to the target viewport would upscale by more
+     * than 1.5x (useful for warning users about soft/low-resolution sources).
+     */
+    fun isUpscaledWarning(srcWidth: Int, srcHeight: Int, spec: WallpaperCropSpec): Boolean {
+        if (srcWidth <= 0 || srcHeight <= 0) return false
+        val rect = computeSourceCropRect(srcWidth, srcHeight, spec)
+        val (outW, outH) = computeOutputDimensions(spec.targetWidthPx, spec.targetHeightPx)
+        val scaleX = outW.toFloat() / rect.width.coerceAtLeast(1).toFloat()
+        val scaleY = outH.toFloat() / rect.height.coerceAtLeast(1).toFloat()
+        return max(scaleX, scaleY) > 1.5f
+    }
+
+    /**
+     * Computes EXIF-normalized dimensions given raw decoded pixel size and EXIF orientation tag.
+     */
+    fun applyExifDimensions(rawWidth: Int, rawHeight: Int, orientation: Int): Pair<Int, Int> {
+        // ExifInterface constants: ROTATE_90=6, ROTATE_270=8, TRANSPOSE=5, TRANSVERSE=7
+        return if (orientation == 5 || orientation == 6 || orientation == 7 || orientation == 8) {
+            rawHeight to rawWidth
+        } else {
+            rawWidth to rawHeight
+        }
+    }
+
+    /**
+     * Returns portrait-safe screen dimension ratio check (true if source aspect matches target
+     * within [tolerance]).
+     */
+    fun aspectRatioMatch(srcWidth: Int, srcHeight: Int, targetWidth: Int, targetHeight: Int, tolerance: Float = 0.08f): Boolean {
+        if (srcWidth <= 0 || srcHeight <= 0 || targetWidth <= 0 || targetHeight <= 0) return false
+        val srcRatio = srcWidth.toFloat() / srcHeight.toFloat()
+        val dstRatio = targetWidth.toFloat() / targetHeight.toFloat()
+        return kotlin.math.abs(srcRatio - dstRatio) / min(srcRatio, dstRatio).coerceAtLeast(0.01f) <= tolerance
     }
 }

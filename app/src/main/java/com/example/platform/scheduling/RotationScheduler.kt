@@ -38,8 +38,8 @@ import com.example.platform.wallpaper.WallpaperApplyManager
 import com.example.platform.widget.KromaWallpaperWidgetProvider
 import kotlinx.coroutines.flow.first
 import java.io.File
-import java.time.Instant
-import java.time.ZoneId
+import java.util.Calendar
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 sealed interface RotationExecutionOutcome {
@@ -70,7 +70,7 @@ data class RotationDependencies(
     val notifyApplied: (settings: AppSettings, title: String) -> Unit,
     val refreshWidget: (title: String, filePath: String) -> Unit,
     val nowMs: () -> Long = { System.currentTimeMillis() },
-    val zoneId: ZoneId = ZoneId.systemDefault(),
+    val timeZone: TimeZone = TimeZone.getDefault(),
 )
 
 /**
@@ -86,7 +86,7 @@ class RotationExecutor(private val deps: RotationDependencies) {
 
         val settings = deps.loadSettings()
         val now = deps.nowMs()
-        val currentHour = Instant.ofEpochMilli(now).atZone(deps.zoneId).hour
+        val currentHour = Calendar.getInstance(deps.timeZone).apply { timeInMillis = now }.get(Calendar.HOUR_OF_DAY)
 
         if (!ignoreScheduleWindow &&
             !RotationLogic.isWithinScheduleWindow(
@@ -100,7 +100,7 @@ class RotationExecutor(private val deps: RotationDependencies) {
                 interval = schedule.interval,
                 windowStartHour = schedule.scheduleWindowStartHour,
                 windowEndHour = schedule.scheduleWindowEndHour,
-                zoneId = deps.zoneId,
+                timeZone = deps.timeZone,
             )
             deps.saveSchedule(schedule.copy(nextApproximateRunAt = nextRun))
             return RotationExecutionOutcome.Skipped("Outside active rotation window.")
@@ -176,7 +176,7 @@ class RotationExecutor(private val deps: RotationDependencies) {
                     interval = schedule.interval,
                     windowStartHour = schedule.scheduleWindowStartHour,
                     windowEndHour = schedule.scheduleWindowEndHour,
-                    zoneId = deps.zoneId,
+                    timeZone = deps.timeZone,
                 )
                 deps.saveSchedule(
                     schedule.copy(

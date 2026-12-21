@@ -5,19 +5,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -29,21 +27,15 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoMode
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FileDownload
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -51,7 +43,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -73,24 +64,16 @@ import coil.compose.AsyncImage
 import com.example.data.local.toWallpaper
 import com.example.domain.model.DownloadRecord
 import com.example.domain.model.LocalMedia
-import com.example.domain.model.RotationInterval
 import com.example.domain.model.RotationPlaylist
 import com.example.domain.model.RotationSchedule
 import com.example.domain.model.UserCollection
 import com.example.domain.model.Wallpaper
-import com.example.domain.model.WallpaperTarget
 import com.example.domain.model.formatBytes
-import com.example.domain.policy.RotationLogic
 import com.example.ui.components.EmptyGalleryState
 import com.example.ui.components.KromaAmbientBackdrop
-import com.example.ui.components.KromaGlassCard
 import com.example.ui.components.WallpaperGridCard
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(
     favorites: List<Wallpaper>,
@@ -112,8 +95,10 @@ fun LibraryScreen(
     onDeleteLocalMedia: (LocalMedia) -> Unit,
     onCreateCollection: (String, String) -> Unit,
     onDeleteCollection: (String) -> Unit,
-    onExportCollectionsJson: () -> Unit,
+    onExportCollectionsToUri: (Uri) -> Unit,
+    onRestoreCollectionsFromUri: (Uri) -> Unit,
     onSavePlaylistAndSchedule: (RotationPlaylist, RotationSchedule) -> Unit,
+    onDeletePlaylist: (String) -> Unit,
     onSetRotationAmoledOnly: (Boolean) -> Unit,
     onSetRotationAutoFetchAmoled: (Boolean) -> Unit,
     onAdvanceRotationNow: () -> Unit,
@@ -129,6 +114,14 @@ fun LibraryScreen(
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(10),
         onResult = { uris -> if (uris.isNotEmpty()) onImportUris(uris) },
+    )
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+        onResult = { uri -> if (uri != null) onExportCollectionsToUri(uri) },
+    )
+    val backupRestoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> if (uri != null) onRestoreCollectionsFromUri(uri) },
     )
 
     KromaAmbientBackdrop(modifier = modifier) {
@@ -169,7 +162,6 @@ fun LibraryScreen(
                 }
             }
 
-            // Sleek pill tab bar
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -178,9 +170,11 @@ fun LibraryScreen(
                     val selected = tab == idx
                     Surface(
                         modifier = Modifier
-                            .height(40.dp)
+                            .minimumInteractiveComponentSize()
+                            .height(48.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .clickable { tab = idx },
+                            .clickable { tab = idx }
+                            .testTag("library_tab_$idx"),
                         shape = RoundedCornerShape(999.dp),
                         color = if (selected) {
                             MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
@@ -253,7 +247,7 @@ fun LibraryScreen(
                                         Column(Modifier.weight(1f)) {
                                             Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             Text(
-                                                "${item.mediaType.name} · ${formatBytes(item.sizeBytes)} · ${if (item.isManagedCopy) "Private copy" else "URI link"}",
+                                                "${item.mediaType.name} · ${item.width}×${item.height} · ${formatBytes(item.sizeBytes)}",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
@@ -322,25 +316,37 @@ fun LibraryScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         item {
+                            Button(
+                                onClick = { showCreateColDialog = true },
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("create_collection_button"),
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("New Private Album")
+                            }
+                        }
+                        item {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                Button(
-                                    onClick = { showCreateColDialog = true },
-                                    shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier.weight(1f).height(48.dp).testTag("create_collection_button"),
-                                ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("New Album")
-                                }
                                 OutlinedButton(
-                                    onClick = onExportCollectionsJson,
+                                    onClick = { backupExportLauncher.launch("kroma_collections_backup.json") },
                                     shape = RoundedCornerShape(999.dp),
                                     border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
-                                    modifier = Modifier.weight(1f).height(48.dp),
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("export_backup_button"),
                                 ) {
                                     Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Export JSON")
+                                    Text("Backup JSON")
+                                }
+                                OutlinedButton(
+                                    onClick = { backupRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("restore_backup_button"),
+                                ) {
+                                    Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Restore JSON")
                                 }
                             }
                         }
@@ -348,7 +354,7 @@ fun LibraryScreen(
                             item {
                                 EmptyGalleryState(
                                     title = "No private collections",
-                                    subtitle = "Organize wallpapers into albums. Metadata can be backed up locally as JSON.",
+                                    subtitle = "Organize wallpapers into albums. Export or restore full v2 JSON backups safely without overwriting existing data.",
                                 )
                             }
                         } else {
@@ -407,13 +413,14 @@ fun LibraryScreen(
                     }
                     AutoChangerSection(
                         localItems = localCandidates,
-                        existingPlaylist = playlists.firstOrNull(),
+                        playlists = playlists,
                         schedule = schedule,
                         amoledOnly = rotationAmoledOnly,
                         autoFetchAmoled = rotationAutoFetchAmoled,
                         onSetAmoledOnly = onSetRotationAmoledOnly,
                         onSetAutoFetchAmoled = onSetRotationAutoFetchAmoled,
                         onSave = onSavePlaylistAndSchedule,
+                        onDeletePlaylist = onDeletePlaylist,
                         onAdvanceNow = onAdvanceRotationNow,
                         onTogglePause = onToggleRotationPause,
                     )
@@ -514,264 +521,5 @@ private fun HistoryRow(wp: Wallpaper, onClick: () -> Unit) {
                 Text("${wp.providerId} · ${wp.license.licenseName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun AutoChangerSection(
-    localItems: List<Wallpaper>,
-    existingPlaylist: RotationPlaylist?,
-    schedule: RotationSchedule?,
-    amoledOnly: Boolean,
-    autoFetchAmoled: Boolean,
-    onSetAmoledOnly: (Boolean) -> Unit,
-    onSetAutoFetchAmoled: (Boolean) -> Unit,
-    onSave: (RotationPlaylist, RotationSchedule) -> Unit,
-    onAdvanceNow: () -> Unit,
-    onTogglePause: () -> Unit,
-) {
-    var enabled by remember(schedule) { mutableStateOf(schedule?.enabled ?: false) }
-    var shuffle by remember(existingPlaylist) { mutableStateOf(existingPlaylist?.isShuffle ?: true) }
-    var interval by remember(schedule) { mutableStateOf(schedule?.interval ?: RotationInterval.DAILY) }
-    var target by remember(schedule) { mutableStateOf(schedule?.target ?: WallpaperTarget.BOTH) }
-    var chargingOnly by remember(schedule) { mutableStateOf(schedule?.chargingOnly ?: false) }
-    var batterySaving by remember(schedule) { mutableStateOf(schedule?.batterySavingOnly ?: true) }
-    var wifiOnly by remember(schedule) { mutableStateOf(schedule?.wifiOnlyDownloads ?: true) }
-    val fmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
-
-    val amoledCount = remember(localItems) { localItems.count { RotationLogic.isAmoledCandidate(it) } }
-    val eligibleIds = remember(localItems, amoledOnly) {
-        localItems
-            .filter { !amoledOnly || RotationLogic.isAmoledCandidate(it) }
-            .map { it.id }
-            .distinct()
-    }
-
-    LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            KromaGlassCard {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Rounded.AutoMode, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text("AMOLED Auto Changer", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-                        val statusText = when {
-                            schedule?.paused == true -> "Paused"
-                            schedule?.enabled == true -> "Active · ${schedule.interval.label}"
-                            else -> "Disabled"
-                        }
-                        val statusColor = when {
-                            schedule?.paused == true -> MaterialTheme.colorScheme.tertiary
-                            schedule?.enabled == true -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(statusColor))
-                            Text(statusText, style = MaterialTheme.typography.labelSmall, color = statusColor)
-                        }
-                    }
-                }
-                Text(
-                    "Automatically switches wallpapers daily or hourly using inexact WorkManager scheduling. Doze, battery saver, or force-stop may defer execution.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Pool: ${localItems.size}", style = MaterialTheme.typography.labelMedium)
-                    Text("AMOLED matched: $amoledCount", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                }
-                schedule?.lastAppliedAt?.let {
-                    Text("Last changed: ${fmt.format(Date(it))}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                schedule?.nextApproximateRunAt?.let {
-                    Text("Next approx.: ${fmt.format(Date(it))}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
-
-        item {
-            KromaGlassCard {
-                RotationToggleRow(
-                    title = "Enable automatic rotation",
-                    subtitle = "Runs in the background without exact-alarm permission",
-                    checked = enabled,
-                    testTag = "rotation_enabled_switch",
-                    onChange = { enabled = it },
-                )
-                RotationToggleRow(
-                    title = "AMOLED / Dark wallpapers only",
-                    subtitle = "Filters rotation pool to true-black & dark-toned images",
-                    checked = amoledOnly,
-                    testTag = "rotation_amoled_switch",
-                    onChange = onSetAmoledOnly,
-                )
-                RotationToggleRow(
-                    title = "Auto-download AMOLED if pool is empty",
-                    subtitle = "Fetches rights-verified dark images via open-media APIs",
-                    checked = autoFetchAmoled,
-                    testTag = "rotation_autofetch_switch",
-                    onChange = onSetAutoFetchAmoled,
-                )
-                RotationToggleRow(
-                    title = "Wi-Fi only auto-downloads",
-                    subtitle = "Prevents background cellular usage when fetching AMOLED art",
-                    checked = wifiOnly,
-                    testTag = "rotation_wifi_switch",
-                    onChange = { wifiOnly = it },
-                )
-                RotationToggleRow(
-                    title = "Shuffle with repeat avoidance",
-                    subtitle = "Avoids repeating recently applied wallpapers",
-                    checked = shuffle,
-                    testTag = "rotation_shuffle_switch",
-                    onChange = { shuffle = it },
-                )
-                RotationToggleRow(
-                    title = "Battery-saving constraint",
-                    subtitle = "Defers rotation when battery is low",
-                    checked = batterySaving,
-                    testTag = "rotation_battery_switch",
-                    onChange = { batterySaving = it },
-                )
-                RotationToggleRow(
-                    title = "Charging only",
-                    subtitle = "Runs only while plugged into power",
-                    checked = chargingOnly,
-                    testTag = "rotation_charging_switch",
-                    onChange = { chargingOnly = it },
-                )
-            }
-        }
-
-        item {
-            KromaGlassCard {
-                Text("Interval (approximate)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RotationInterval.entries.forEach { iv ->
-                        FilterChip(
-                            selected = interval == iv,
-                            onClick = { interval = iv },
-                            label = { Text(iv.label) },
-                            shape = RoundedCornerShape(999.dp),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
-                                selectedLabelColor = MaterialTheme.colorScheme.primary,
-                            ),
-                            modifier = Modifier.testTag("rotation_interval_${iv.name}"),
-                        )
-                    }
-                }
-                Text("Target screen", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    WallpaperTarget.entries.forEach { t ->
-                        FilterChip(
-                            selected = target == t,
-                            onClick = { target = t },
-                            label = { Text(t.name.lowercase().replaceFirstChar { it.uppercase() }) },
-                            shape = RoundedCornerShape(999.dp),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
-                                selectedLabelColor = MaterialTheme.colorScheme.primary,
-                            ),
-                            modifier = Modifier.testTag("rotation_target_${t.name}"),
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = {
-                        val pl = RotationPlaylist(
-                            id = existingPlaylist?.id ?: "default_rotation",
-                            title = if (amoledOnly) "AMOLED Rotation" else "My Rotation Playlist",
-                            isShuffle = shuffle,
-                            itemIds = eligibleIds,
-                            excludedIds = existingPlaylist?.excludedIds ?: emptySet(),
-                            createdAt = existingPlaylist?.createdAt ?: System.currentTimeMillis(),
-                        )
-                        val sch = RotationSchedule(
-                            playlistId = pl.id,
-                            enabled = enabled,
-                            paused = false,
-                            target = target,
-                            interval = interval,
-                            wifiOnlyDownloads = wifiOnly,
-                            batterySavingOnly = batterySaving,
-                            chargingOnly = chargingOnly,
-                            avoidRecentCount = (eligibleIds.size / 2).coerceIn(1, 5),
-                            recentAppliedIds = schedule?.recentAppliedIds ?: emptyList(),
-                            lastAppliedId = schedule?.lastAppliedId,
-                            lastAppliedAt = schedule?.lastAppliedAt,
-                            nextApproximateRunAt = if (enabled) {
-                                RotationLogic.calculateNextRunAt(System.currentTimeMillis(), interval)
-                            } else null,
-                        )
-                        onSave(pl, sch)
-                    },
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.weight(1f).height(50.dp).testTag("save_schedule_button"),
-                ) {
-                    Text("Save Schedule")
-                }
-                OutlinedButton(
-                    onClick = onTogglePause,
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
-                    modifier = Modifier.height(50.dp).testTag("pause_rotation_button"),
-                ) {
-                    Icon(if (schedule?.paused == true) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, contentDescription = "Pause or resume")
-                }
-                OutlinedButton(
-                    onClick = onAdvanceNow,
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
-                    modifier = Modifier.height(50.dp).testTag("rotate_now_button"),
-                ) {
-                    Icon(Icons.Rounded.SkipNext, contentDescription = "Next wallpaper now")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RotationToggleRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    testTag: String,
-    onChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onChange(!checked) }
-            .padding(vertical = 3.dp)
-            .testTag(testTag),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Switch(checked = checked, onCheckedChange = onChange)
     }
 }

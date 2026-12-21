@@ -6,25 +6,35 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.exifinterface.media.ExifInterface
 import com.example.core.database.LocalMediaEntity
 import com.example.domain.model.AvailabilityState
 import com.example.domain.model.MediaType
 import com.example.domain.policy.MediaPolicy
+import com.example.domain.policy.WallpaperCropMath
+import com.example.platform.wallpaper.WallpaperApplyManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 sealed class ImportResult {
-    data class Success(val entity: LocalMediaEntity, val warning: String?) : ImportResult()
+    data class Success(
+        val entity: LocalMediaEntity,
+        val warning: String?,
+        val dominantColorHex: String? = null,
+        val posterPath: String? = null,
+    ) : ImportResult()
     data class Rejected(val reason: String) : ImportResult()
 }
 
 /**
  * Inspects selected Photo Picker URIs safely, validates MIME/size/dimensions/duration,
- * and copies media into app-private storage for reliable offline access without requiring
- * broad storage permissions. Never modifies original user files.
+ * normalizes EXIF orientation into app-private upright storage, extracts video posters &
+ * dominant color, and never modifies original user files.
  */
 class MediaInspectorAndImporter(private val context: Context) {
 
@@ -56,8 +66,16 @@ class MediaInspectorAndImporter(private val context: Context) {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(context, uri)
-                width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-                height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                if (rotation == 90 || rotation == 270) {
+                    width = rawH
+                    height = rawW
+                } else {
+                    width = rawW
+                    height = rawH
+                }
                 durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             } catch (_: Exception) {
                 return@withContext ImportResult.Rejected("Could not read video metadata. File may be unsupported or corrupt.")
@@ -76,6 +94,17 @@ class MediaInspectorAndImporter(private val context: Context) {
             if (width <= 0 || height <= 0) {
                 return@withContext ImportResult.Rejected("Could not decode image dimensions. File may be unsupported or corrupt.")
             }
+            val orientation = runCatching {
+                resolver.openInputStream(uri)?.use { stream ->
+                    ExifInterface(stream).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL,
+                    )
+                }
+            }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+            val (uprightW, uprightH) = WallpaperCropMath.applyExifDimensions(width, height, orientation)
+            width = uprightW
+            height = uprightH
         }
 
         val validation = MediaPolicy.validateImport(
@@ -113,6 +142,31 @@ class MediaInspectorAndImporter(private val context: Context) {
             return@withContext ImportResult.Rejected("Failed to copy media into private storage: ${e.message}")
         }
 
+        var warning = validation.warningMessage
+        var dominantColorHex: String? = null
+        var posterPath: String? = null
+
+        if (isVideo) {
+            val posterFile = posterFileFor(context, id)
+            val generated = extractVideoPoster(destFile, posterFile)
+            if (generated) {
+                posterPath = posterFile.absolutePath
+                dominantColorHex = DominantColorExtractor.extractFromFile(posterFile)
+            } else {
+                warning = listOfNotNull(warning, "Could not generate video poster preview.").joinToString(" ")
+            }
+        } else {
+            val normRes = WallpaperApplyManager.normalizeImageOrientationInPlace(destFile, mime)
+            if (normRes.isSuccess) {
+                val (nw, nh) = normRes.getOrThrow()
+                width = nw
+                height = nh
+            } else {
+                warning = listOfNotNull(warning, "EXIF normalization skipped: ${normRes.exceptionOrNull()?.message}").joinToString(" ")
+            }
+            dominantColorHex = DominantColorExtractor.extractFromFile(destFile)
+        }
+
         val actualSize = destFile.length().coerceAtLeast(sizeBytes)
         val now = System.currentTimeMillis()
         val entity = LocalMediaEntity(
@@ -135,23 +189,85 @@ class MediaInspectorAndImporter(private val context: Context) {
             sourcePageUri = "",
             availabilityState = AvailabilityState.AVAILABLE.name,
         )
-        ImportResult.Success(entity, validation.warningMessage)
+        ImportResult.Success(entity, warning, dominantColorHex, posterPath)
     }
 
-    suspend fun extractVideoPoster(videoFile: File, outputFile: File): Boolean = withContext(Dispatchers.IO) {
-        val retriever = MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(videoFile.absolutePath)
-            val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return@withContext false
-            FileOutputStream(outputFile).use { out ->
-                frame.compress(Bitmap.CompressFormat.JPEG, 85, out)
+    companion object {
+        fun posterFileFor(context: Context, mediaId: String): File {
+            val dir = File(context.filesDir, "posters").apply { mkdirs() }
+            val safe = mediaId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            return File(dir, "$safe.jpg")
+        }
+
+        /**
+         * Reliably extracts a representative poster frame from a local video file.
+         * Tries 1s, 500ms, 0ms, and default sync frames to skip pure-black intros, downsamples
+         * safely to [maxDimension], and saves as JPEG.
+         */
+        suspend fun extractVideoPoster(
+            videoFile: File,
+            outputFile: File,
+            maxDimension: Int = 1280,
+        ): Boolean = withContext(Dispatchers.IO) {
+            if (!videoFile.exists()) return@withContext false
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(videoFile.absolutePath)
+                val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull() ?: 0L
+                val candidateTimesUs = buildList {
+                    if (durationMs > 1500L) add(1_000_000L)
+                    if (durationMs > 600L) add(500_000L)
+                    add(0L)
+                }
+
+                var frame: Bitmap? = null
+                for (timeUs in candidateTimesUs) {
+                    val candidate = runCatching {
+                        retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }.getOrNull()
+                    if (candidate != null) {
+                        frame = candidate
+                        break
+                    }
+                }
+                if (frame == null) {
+                    frame = runCatching { retriever.getFrameAtTime(-1L) }.getOrNull()
+                }
+                val finalFrame = frame ?: return@withContext false
+                val scaled = scaleDownIfNeeded(finalFrame, maxDimension)
+                outputFile.parentFile?.mkdirs()
+                val temp = File(outputFile.parentFile, "${outputFile.name}.tmp")
+                try {
+                    FileOutputStream(temp).use { out ->
+                        if (!scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)) {
+                            return@withContext false
+                        }
+                    }
+                    if (outputFile.exists()) outputFile.delete()
+                    if (!temp.renameTo(outputFile)) {
+                        temp.copyTo(outputFile, overwrite = true)
+                        temp.delete()
+                    }
+                    true
+                } finally {
+                    if (scaled !== finalFrame) scaled.recycle()
+                    finalFrame.recycle()
+                }
+            } catch (_: Exception) {
+                false
+            } finally {
+                runCatching { retriever.release() }
             }
-            frame.recycle()
-            true
-        } catch (_: Exception) {
-            false
-        } finally {
-            runCatching { retriever.release() }
+        }
+
+        private fun scaleDownIfNeeded(bitmap: Bitmap, maxDimension: Int): Bitmap {
+            val longest = max(bitmap.width, bitmap.height)
+            if (longest <= maxDimension) return bitmap
+            val scale = maxDimension.toFloat() / longest.toFloat()
+            val w = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+            val h = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+            return Bitmap.createScaledBitmap(bitmap, w, h, true)
         }
     }
 }

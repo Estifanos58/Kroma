@@ -121,6 +121,13 @@ class KromaNotificationHelper(private val context: Context) {
             .setAutoCancel(true)
             .setContentIntent(pi)
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(id, notif) }
+        if (!hasNotificationPermission()) return
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled()) return
+        try {
+            manager.notify(id, notif)
+        } catch (_: SecurityException) {
+            // Permission revoked concurrently; fail silently.
+        }
     }
 }

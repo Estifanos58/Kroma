@@ -4,12 +4,9 @@ import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
-import android.view.ViewGroup
-import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,21 +40,17 @@ import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Wallpaper
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,11 +63,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.domain.model.LiveWallpaperConfig
 import com.example.domain.model.LiveWallpaperMode
@@ -82,6 +70,7 @@ import com.example.domain.model.MediaType
 import com.example.domain.model.UserCollection
 import com.example.domain.model.Wallpaper
 import com.example.platform.livewallpaper.KromaLiveWallpaperService
+import com.example.platform.media.MediaInspectorAndImporter
 import com.example.ui.components.KromaGlassCard
 import com.example.ui.components.KromaGlassIconButton
 import com.example.ui.components.SourcePill
@@ -118,6 +107,13 @@ fun WallpaperDetailScreen(
     var trimRange by remember { mutableStateOf(0f..maxDurationSec) }
 
     val localFile = wallpaper.localFilePath?.takeIf { File(it).exists() }?.let { File(it) }
+    val posterFile = remember(wallpaper.id, wallpaper.mediaType) {
+        if (wallpaper.mediaType == MediaType.VIDEO) {
+            MediaInspectorAndImporter.posterFileFor(context, wallpaper.id).takeIf { it.exists() }
+        } else {
+            null
+        }
+    }
     val model: Any = localFile ?: wallpaper.previewUri
 
     Column(
@@ -126,16 +122,16 @@ fun WallpaperDetailScreen(
             .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState()),
     ) {
-        // Tall cinematic full-bleed hero header
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(470.dp)
+                .height(460.dp)
                 .background(Color.Black),
         ) {
             if (wallpaper.mediaType == MediaType.VIDEO && (localFile != null || wallpaper.downloadUri != null)) {
                 MutedVideoPreview(
                     uri = localFile?.let { Uri.fromFile(it) } ?: Uri.parse(wallpaper.downloadUri ?: wallpaper.previewUri),
+                    fallbackPoster = posterFile ?: wallpaper.thumbnailUri.takeIf { it.isNotBlank() },
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
@@ -147,11 +143,10 @@ fun WallpaperDetailScreen(
                 )
             }
 
-            // Bottom blend into obsidian canvas
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(180.dp)
+                    .height(175.dp)
                     .align(Alignment.BottomCenter)
                     .background(
                         Brush.verticalGradient(
@@ -160,7 +155,6 @@ fun WallpaperDetailScreen(
                     ),
             )
 
-            // Top floating glass controls
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -178,14 +172,14 @@ fun WallpaperDetailScreen(
                 Row {
                     KromaGlassIconButton(
                         icon = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                        contentDescription = "Favorite",
+                        contentDescription = if (isFavorite) "Remove from favorites" else "Add to favorites",
                         tint = if (isFavorite) MaterialTheme.colorScheme.primary else Color.White,
                         onClick = onToggleFavorite,
                         modifier = Modifier.testTag("detail_favorite_button"),
                     )
                     KromaGlassIconButton(
                         icon = Icons.Rounded.Share,
-                        contentDescription = "Share",
+                        contentDescription = "Share wallpaper",
                         onClick = onShare,
                         modifier = Modifier.testTag("detail_share_button"),
                     )
@@ -198,7 +192,6 @@ fun WallpaperDetailScreen(
                 }
             }
 
-            // Bottom-left badges overlapping gradient
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -211,7 +204,6 @@ fun WallpaperDetailScreen(
             }
         }
 
-        // Overlapping luxury obsidian metadata sheet
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -260,7 +252,6 @@ fun WallpaperDetailScreen(
                 }
             }
 
-            // Primary action: Preview & Exact Fit (or Live Video)
             if (wallpaper.mediaType == MediaType.VIDEO) {
                 KromaGlassCard {
                     Text(
@@ -281,7 +272,7 @@ fun WallpaperDetailScreen(
                                 val cfg = LiveWallpaperConfig(
                                     mode = LiveWallpaperMode.VIDEO,
                                     mediaPath = localFile.absolutePath,
-                                    posterPath = "",
+                                    posterPath = posterFile?.absolutePath.orEmpty(),
                                     trimStartMs = (trimRange.start * 1000L).toLong(),
                                     trimEndMs = (trimRange.endInclusive * 1000L).toLong(),
                                     muted = true,
@@ -341,23 +332,21 @@ fun WallpaperDetailScreen(
                     }
                 }
                 Text(
-                    text = "Opens an exact screen-ratio preview so what you frame is applied pixel-for-pixel.",
+                    text = "Uses the original EXIF-normalized local file for both framing preview and applied wallpaper.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
-            // Specs strip
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SpecTile("Resolution", wallpaper.resolutionLabel, Modifier.weight(1f))
                 SpecTile("Size", wallpaper.fileSizeLabel, Modifier.weight(0.8f))
-                SpecTile("License", wallpaper.license.licenseName.take(12), Modifier.weight(0.9f))
+                SpecTile("License", wallpaper.license.licenseName.take(14), Modifier.weight(0.95f))
             }
 
-            // Secondary actions
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 if (wallpaper.license.isDownloadAllowed) {
                     OutlinedButton(
@@ -390,7 +379,6 @@ fun WallpaperDetailScreen(
                 }
             }
 
-            // Provenance & License Card
             KromaGlassCard {
                 Text("License & Provenance", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 Text(wallpaper.license.licenseName, style = MaterialTheme.typography.bodyMedium)
@@ -447,107 +435,17 @@ fun WallpaperDetailScreen(
     }
 
     if (showCollectionDialog) {
-        AlertDialog(
-            onDismissRequest = { showCollectionDialog = false },
-            title = { Text("Add to Collection") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (collections.isEmpty()) {
-                        Text("Create a collection in Library first.", style = MaterialTheme.typography.bodySmall)
-                    } else {
-                        collections.forEach { col ->
-                            OutlinedButton(
-                                onClick = {
-                                    onAddToCollection(col.id)
-                                    showCollectionDialog = false
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("${col.name} (${col.itemCount})")
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showCollectionDialog = false }) { Text("Close") } },
+        CollectionPickerDialog(
+            collections = collections,
+            onSelect = onAddToCollection,
+            onDismiss = { showCollectionDialog = false },
         )
     }
 
     if (showReportDialog) {
-        var reason by remember { mutableStateOf("Rights / copyright concern") }
-        var details by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showReportDialog = false },
-            title = { Text("Report Content") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Reports are recorded in a traceable moderation log.", style = MaterialTheme.typography.bodySmall)
-                    listOf("Rights / copyright concern", "Inappropriate content", "Broken or mislabeled").forEach { opt ->
-                        FilterChip(selected = reason == opt, onClick = { reason = opt }, label = { Text(opt) })
-                    }
-                    OutlinedTextField(
-                        value = details,
-                        onValueChange = { details = it },
-                        label = { Text("Optional details") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    onReport(reason, details)
-                    showReportDialog = false
-                }) { Text("Submit report") }
-            },
-            dismissButton = { TextButton(onClick = { showReportDialog = false }) { Text("Cancel") } },
+        ReportContentDialog(
+            onSubmit = onReport,
+            onDismiss = { showReportDialog = false },
         )
     }
-}
-
-@Composable
-private fun SpecTile(label: String, value: String, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier
-            .border(0.6.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp)),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(value, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
-        }
-    }
-}
-
-@Composable
-private fun MutedVideoPreview(uri: Uri, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val player = remember(uri) {
-        ExoPlayer.Builder(context).build().apply {
-            volume = 0f
-            repeatMode = Player.REPEAT_MODE_ONE
-            setMediaItem(MediaItem.fromUri(uri))
-            prepare()
-            playWhenReady = true
-        }
-    }
-    DisposableEffect(player) {
-        onDispose {
-            player.stop()
-            player.release()
-        }
-    }
-    AndroidView(
-        factory = { ctx ->
-            PlayerView(ctx).apply {
-                this.player = player
-                useController = true
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                )
-            }
-        },
-        modifier = modifier,
-    )
 }

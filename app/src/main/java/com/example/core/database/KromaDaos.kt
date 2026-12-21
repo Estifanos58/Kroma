@@ -29,6 +29,22 @@ interface WallpaperDao {
 
     @Query("UPDATE wallpapers SET localFilePath = :path WHERE id = :id")
     suspend fun updateLocalPath(id: String, path: String?)
+
+    @Query(
+        "UPDATE wallpapers SET localFilePath = :path, width = :width, height = :height, " +
+            "aspectRatio = :aspectRatio, orientation = :orientation, dominantColor = :dominantColor, " +
+            "fileSizeBytes = :fileSizeBytes WHERE id = :id",
+    )
+    suspend fun updateDownloadedMetadata(
+        id: String,
+        path: String,
+        width: Int,
+        height: Int,
+        aspectRatio: Float,
+        orientation: String,
+        dominantColor: String?,
+        fileSizeBytes: Long,
+    )
 }
 
 @Dao
@@ -66,6 +82,15 @@ interface CollectionDao {
     @Query("SELECT * FROM collection_items WHERE collectionId = :collectionId ORDER BY sortOrder ASC, addedAt DESC")
     fun observeItems(collectionId: String): Flow<List<CollectionItemCrossRef>>
 
+    @Query("SELECT * FROM collections ORDER BY sortOrder ASC, updatedAt DESC")
+    suspend fun getAllCollections(): List<CollectionEntity>
+
+    @Query("SELECT * FROM collection_items ORDER BY sortOrder ASC, addedAt ASC")
+    suspend fun getAllCrossRefs(): List<CollectionItemCrossRef>
+
+    @Query("SELECT * FROM collections WHERE id = :id LIMIT 1")
+    suspend fun getCollectionById(id: String): CollectionEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCollection(entity: CollectionEntity)
 
@@ -86,6 +111,9 @@ interface CollectionDao {
 interface FavoriteDao {
     @Query("SELECT * FROM favorites ORDER BY savedAt DESC")
     fun observeAll(): Flow<List<FavoriteEntity>>
+
+    @Query("SELECT * FROM favorites ORDER BY savedAt DESC")
+    suspend fun getAll(): List<FavoriteEntity>
 
     @Query("SELECT EXISTS(SELECT 1 FROM favorites WHERE mediaId = :mediaId)")
     fun observeIsFavorite(mediaId: String): Flow<Boolean>

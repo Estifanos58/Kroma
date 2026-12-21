@@ -7,10 +7,9 @@ import com.example.domain.model.RotationSchedule
 import com.example.domain.model.SortOption
 import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperQuery
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
+import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -21,11 +20,14 @@ object DiscoveryLogic {
 
     fun selectWallpaperOfTheDay(
         items: List<Wallpaper>,
-        date: LocalDate = LocalDate.now(ZoneId.systemDefault()),
+        calendar: Calendar = Calendar.getInstance(),
     ): Wallpaper? {
         if (items.isEmpty()) return null
         val sorted = items.sortedBy { it.id }
-        val seed = date.year * 10_000 + date.monthValue * 100 + date.dayOfMonth
+        val year = calendar.get(Calendar.YEAR)
+        val month = calendar.get(Calendar.MONTH) + 1
+        val day = calendar.get(Calendar.DAY_OF_MONTH)
+        val seed = year * 10_000 + month * 100 + day
         val index = abs(seed * 2654435761L.toInt()) % sorted.size
         return sorted[index]
     }
@@ -67,8 +69,7 @@ object DiscoveryLogic {
             val matchesHeight = query.minHeight <= 0 || item.height == 0 || item.height >= query.minHeight
             val matchesLicense = query.licenseAllowList.isEmpty() || item.license.licenseId in query.licenseAllowList
             val matchesProvider = query.providerFilter.isNullOrBlank() || item.providerId == query.providerFilter
-            val matchesColor = query.dominantColor.isNullOrBlank() ||
-                item.dominantColor?.equals(query.dominantColor, ignoreCase = true) == true
+            val matchesColor = DominantColorHelper.matchesFilter(item.dominantColor, query.dominantColor)
             matchesText && matchesType && matchesOrientation && matchesWidth &&
                 matchesHeight && matchesLicense && matchesProvider && matchesColor
         }
@@ -219,23 +220,37 @@ object RotationLogic {
         interval: RotationInterval,
         windowStartHour: Int = 0,
         windowEndHour: Int = 24,
-        zoneId: ZoneId = ZoneId.systemDefault(),
+        timeZone: TimeZone = TimeZone.getDefault(),
     ): Long {
         val baseNext = nowMs + interval.minutes * 60_000L
         if (windowStartHour <= 0 && windowEndHour >= 24) return baseNext
         if (windowStartHour == windowEndHour) return baseNext
-        val zdt = Instant.ofEpochMilli(baseNext).atZone(zoneId)
-        val hour = zdt.hour
+        val cal = Calendar.getInstance(timeZone).apply { timeInMillis = baseNext }
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        fun setStartOfHour(addDay: Boolean) {
+            if (addDay) cal.add(Calendar.DAY_OF_YEAR, 1)
+            cal.set(Calendar.HOUR_OF_DAY, windowStartHour)
+            cal.set(Calendar.MINUTE, 0)
+            cal.set(Calendar.SECOND, 0)
+            cal.set(Calendar.MILLISECOND, 0)
+        }
         return if (windowStartHour < windowEndHour) {
             when {
-                hour < windowStartHour -> zdt.withHour(windowStartHour).withMinute(0).withSecond(0).withNano(0).toInstant().toEpochMilli()
-                hour >= windowEndHour -> zdt.plusDays(1).withHour(windowStartHour).withMinute(0).withSecond(0).withNano(0).toInstant().toEpochMilli()
+                hour < windowStartHour -> {
+                    setStartOfHour(addDay = false)
+                    cal.timeInMillis
+                }
+                hour >= windowEndHour -> {
+                    setStartOfHour(addDay = true)
+                    cal.timeInMillis
+                }
                 else -> baseNext
             }
         } else {
             // Overnight active window: if baseNext lands in daytime gap [endHour, startHour), advance to startHour today.
             if (hour in windowEndHour until windowStartHour) {
-                zdt.withHour(windowStartHour).withMinute(0).withSecond(0).withNano(0).toInstant().toEpochMilli()
+                setStartOfHour(addDay = false)
+                cal.timeInMillis
             } else {
                 baseNext
             }

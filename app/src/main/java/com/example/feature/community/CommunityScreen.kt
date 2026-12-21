@@ -1,5 +1,6 @@
 package com.example.feature.community
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -17,22 +18,30 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.core.database.BlockedUserEntity
+import com.example.data.repository.CommunityAuthState
 import com.example.domain.model.CommunityPost
 import com.example.domain.model.ReportEntry
 import com.example.domain.model.UploadQuotaStatus
@@ -51,30 +61,57 @@ import com.example.ui.components.KromaGlassIconButton
 @Composable
 fun CommunityScreen(
     isBackendConfigured: Boolean,
+    authState: CommunityAuthState,
+    isAuthBusy: Boolean,
     quota: UploadQuotaStatus,
     posts: List<CommunityPost>,
+    myUploads: List<CommunityPost>,
+    moderationQueue: List<CommunityPost>,
+    uploadProgress: Int?,
+    statusMessage: String?,
     blockedUsers: List<BlockedUserEntity>,
     reports: List<ReportEntry>,
     termsAccepted: Boolean,
     onAcceptTerms: () -> Unit,
+    onRefresh: () -> Unit,
+    onSignIn: (String, String) -> Unit,
+    onSignUp: (String, String, String) -> Unit,
+    onSignOut: () -> Unit,
+    onPublishUri: (Uri, String, String, String, Boolean) -> Unit,
+    onToggleLike: (String) -> Unit,
+    onDeletePost: (String) -> Unit,
+    onModeratePost: (String, String, String) -> Unit,
     onSubmitReport: (String, String, String, String) -> Unit,
+    onBlockUser: (String, String) -> Unit,
     onUnblockUser: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    val tabs = buildList {
+        add("Feed")
+        add("Publish")
+        add("My Uploads")
+        add("Safety")
+        if (authState.isModerator) add("Mod Queue")
+    }
+
     var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var categoryId by remember { mutableStateOf("photography") }
     var rightsConfirmed by remember { mutableStateOf(false) }
-    var statusNotice by remember { mutableStateOf<String?>(null) }
+
+    val blockedIds = remember(blockedUsers) { blockedUsers.map { it.userId }.toSet() }
+    val visibleFeed = remember(posts, blockedIds) { posts.filter { it.ownerId !in blockedIds } }
+
+    LaunchedEffect(Unit) { onRefresh() }
 
     val uploadPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri ->
             if (uri != null) {
-                statusNotice = if (!quota.isEnabled) {
-                    "Backend not configured yet. Your media remains private locally; configure Supabase + Cloudflare Worker in .env to enable public publishing."
-                } else {
-                    "Selected media validated locally. Sign in with your Supabase account to request an upload session."
-                }
+                onPublishUri(uri, title, description, categoryId, rightsConfirmed)
             }
         },
     )
@@ -97,12 +134,29 @@ fun CommunityScreen(
                     modifier = Modifier.testTag("community_back_button"),
                 )
                 Spacer(Modifier.width(6.dp))
-                Text("Community & Moderation", style = MaterialTheme.typography.titleLarge)
+                Text("Community & Moderation", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                IconButton(onClick = onRefresh) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh community feed")
+                }
+            }
+
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                itemsIndexed(tabs) { idx, label ->
+                    FilterChip(
+                        selected = selectedTab == idx,
+                        onClick = { selectedTab = idx },
+                        label = { Text(label) },
+                        shape = RoundedCornerShape(999.dp),
+                    )
+                }
             }
 
             LazyColumn(
                 contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item {
                     KromaGlassCard {
@@ -115,103 +169,178 @@ fun CommunityScreen(
                             )
                         }
                         Text(
-                            if (isBackendConfigured) {
-                                "Community uploads require sign-in, rights confirmation, and moderation review before appearing publicly."
-                            } else {
-                                "Supabase Auth/Postgres + Cloudflare R2/Workers are ready in the repo (backend/ folder) but currently unconfigured. All local features remain 100% active."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            "Free-tier caps: ≤${quota.maxImageMb} MB images · ≤${quota.maxVideoMb} MB videos (≤${quota.maxVideoDurationSec}s) · ${quota.dailyUploadLimit}/day · ${quota.projectStorageThresholdGb} GB safety threshold (kill switch ready).",
+                            "Free-tier limits: ≤${quota.maxImageMb} MB images · ≤${quota.maxVideoMb} MB videos (≤${quota.maxVideoDurationSec}s) · ${quota.uploadsUsedToday}/${quota.dailyUploadLimit} used today · ${quota.projectStorageThresholdGb} GB cap.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
-                    }
-                }
-
-                // Upload Wizard
-                item {
-                    KromaGlassCard {
-                        Text("Publish a Wallpaper (Optional)", style = MaterialTheme.typography.titleMedium)
-                        OutlinedTextField(
-                            value = title,
-                            onValueChange = { title = it },
-                            label = { Text("Title") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = termsAccepted, onCheckedChange = { if (it) onAcceptTerms() })
-                            Text("I accept the Terms of Use & Upload Policy", style = MaterialTheme.typography.bodySmall)
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = rightsConfirmed, onCheckedChange = { rightsConfirmed = it })
-                            Text("I own or have permission to share this work publicly", style = MaterialTheme.typography.bodySmall)
-                        }
-                        Button(
-                            onClick = {
-                                uploadPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                            },
-                            enabled = termsAccepted && rightsConfirmed && title.trim().length >= 3,
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("community_select_upload_button"),
-                        ) {
-                            Icon(Icons.Rounded.CloudUpload, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (quota.isEnabled) "Choose Media to Publish" else "Test Validation (Backend Unconfigured)")
-                        }
-                        if (statusNotice != null) {
-                            Text(statusNotice!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                        if (!statusMessage.isNullOrBlank()) {
+                            Text(statusMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
                         }
                     }
                 }
 
-                // Approved Community Feed
-                item {
-                    Text("Approved Public Feed (${posts.size})", style = MaterialTheme.typography.titleMedium)
-                    if (posts.isEmpty()) {
-                        Text(
-                            "No approved public community posts yet. Pending items are never visible until reviewed.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-
-                // Blocked Users
-                item {
-                    Text("Blocked Users (${blockedUsers.size})", style = MaterialTheme.typography.titleMedium)
-                }
-                if (blockedUsers.isEmpty()) {
-                    item { Text("No blocked accounts.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                } else {
-                    items(blockedUsers, key = { it.userId }) { user ->
-                        KromaGlassCard(contentPadding = 12.dp) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                                Spacer(Modifier.width(10.dp))
-                                Text(user.displayName, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                OutlinedButton(onClick = { onUnblockUser(user.userId) }, shape = RoundedCornerShape(999.dp)) { Text("Unblock") }
+                when (tabs.getOrNull(selectedTab)) {
+                    "Feed" -> {
+                        if (visibleFeed.isEmpty()) {
+                            item {
+                                Text(
+                                    if (isBackendConfigured) {
+                                        "No approved public community posts yet. Pending items remain hidden until reviewed."
+                                    } else {
+                                        "Configure SUPABASE_URL, SUPABASE_ANON_KEY, and COMMUNITY_WORKER_URL in AI Studio Secrets / .env to connect the live community feed."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        } else {
+                            items(visibleFeed, key = { it.id }) { post ->
+                                CommunityPostCard(
+                                    post = post,
+                                    showStatus = false,
+                                    showDelete = post.ownerId == authState.userId,
+                                    showModerationActions = false,
+                                    onLike = { onToggleLike(post.id) },
+                                    onReport = { onSubmitReport(post.id, "wallpaper", "Community report", "Flagged from feed") },
+                                    onBlock = { onBlockUser(post.ownerId, post.ownerName) },
+                                    onDelete = { onDeletePost(post.id) },
+                                    onApprove = {},
+                                    onReject = {},
+                                )
                             }
                         }
                     }
-                }
 
-                // Moderation Reports Log
-                item {
-                    Text("My Reports & Moderation Log (${reports.size})", style = MaterialTheme.typography.titleMedium)
-                }
-                if (reports.isEmpty()) {
-                    item { Text("Submitted reports appear here with status tracking.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                } else {
-                    items(reports, key = { it.id }) { rep ->
-                        KromaGlassCard(contentPadding = 12.dp) {
-                            Text("${rep.reason} · ${rep.status}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                            Text("Target: ${rep.targetId}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (rep.details.isNotBlank()) Text(rep.details, style = MaterialTheme.typography.bodySmall)
+                    "Publish" -> {
+                        item {
+                            CommunityAuthCard(
+                                authState = authState,
+                                isBackendConfigured = isBackendConfigured,
+                                isAuthBusy = isAuthBusy,
+                                onSignIn = onSignIn,
+                                onSignUp = onSignUp,
+                                onSignOut = onSignOut,
+                            )
+                        }
+                        item {
+                            KromaGlassCard {
+                                Text("Publish a Wallpaper", style = MaterialTheme.typography.titleMedium)
+                                OutlinedTextField(
+                                    value = title,
+                                    onValueChange = { title = it },
+                                    label = { Text("Title (3+ chars)") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = description,
+                                    onValueChange = { description = it },
+                                    label = { Text("Description (optional)") },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(checked = termsAccepted, onCheckedChange = { if (it) onAcceptTerms() })
+                                    Text("I accept the Terms of Use & Upload Policy", style = MaterialTheme.typography.bodySmall)
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(checked = rightsConfirmed, onCheckedChange = { rightsConfirmed = it })
+                                    Text("I own or have permission to share this work publicly", style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (uploadProgress != null) {
+                                    LinearProgressIndicator(progress = { uploadProgress / 100f }, modifier = Modifier.fillMaxWidth())
+                                    Text("Uploading… $uploadProgress%", style = MaterialTheme.typography.labelSmall)
+                                }
+                                Button(
+                                    onClick = {
+                                        uploadPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                                    },
+                                    enabled = termsAccepted && rightsConfirmed && title.trim().length >= 3 && uploadProgress == null,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("community_select_upload_button"),
+                                ) {
+                                    Icon(Icons.Rounded.CloudUpload, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(if (quota.isEnabled && authState.isSignedIn) "Choose Media & Publish to R2" else "Choose Media (Sign In / Backend Required)")
+                                }
+                            }
+                        }
+                    }
+
+                    "My Uploads" -> {
+                        if (!authState.isSignedIn) {
+                            item {
+                                CommunityAuthCard(authState, isBackendConfigured, isAuthBusy, onSignIn, onSignUp, onSignOut)
+                            }
+                        } else if (myUploads.isEmpty()) {
+                            item { Text("You have not submitted any community uploads yet.", style = MaterialTheme.typography.bodySmall) }
+                        } else {
+                            items(myUploads, key = { it.id }) { post ->
+                                CommunityPostCard(
+                                    post = post,
+                                    showStatus = true,
+                                    showDelete = true,
+                                    showModerationActions = false,
+                                    onLike = { onToggleLike(post.id) },
+                                    onReport = {},
+                                    onBlock = {},
+                                    onDelete = { onDeletePost(post.id) },
+                                    onApprove = {},
+                                    onReject = {},
+                                )
+                            }
+                        }
+                    }
+
+                    "Safety" -> {
+                        item { Text("Blocked Users (${blockedUsers.size})", style = MaterialTheme.typography.titleMedium) }
+                        if (blockedUsers.isEmpty()) {
+                            item { Text("No blocked accounts.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        } else {
+                            items(blockedUsers, key = { it.userId }) { user ->
+                                KromaGlassCard(contentPadding = 12.dp) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Rounded.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(user.displayName, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                        OutlinedButton(onClick = { onUnblockUser(user.userId) }, shape = RoundedCornerShape(999.dp)) { Text("Unblock") }
+                                    }
+                                }
+                            }
+                        }
+                        item { Text("My Reports & Moderation Log (${reports.size})", style = MaterialTheme.typography.titleMedium) }
+                        if (reports.isEmpty()) {
+                            item { Text("Submitted reports appear here with status tracking.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        } else {
+                            items(reports, key = { it.id }) { rep ->
+                                KromaGlassCard(contentPadding = 12.dp) {
+                                    Text("${rep.reason} · ${rep.status}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                    Text("Target: ${rep.targetId}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (rep.details.isNotBlank()) Text(rep.details, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+
+                    "Mod Queue" -> {
+                        if (moderationQueue.isEmpty()) {
+                            item { Text("Moderation queue is clear.", style = MaterialTheme.typography.bodySmall) }
+                        } else {
+                            items(moderationQueue, key = { it.id }) { post ->
+                                CommunityPostCard(
+                                    post = post,
+                                    showStatus = true,
+                                    showDelete = false,
+                                    showModerationActions = true,
+                                    onLike = {},
+                                    onReport = {},
+                                    onBlock = {},
+                                    onDelete = {},
+                                    onApprove = { onModeratePost(post.id, "APPROVE", "Approved by moderator") },
+                                    onReject = { onModeratePost(post.id, "REJECT", "Rejected during moderation review") },
+                                )
+                            }
                         }
                     }
                 }

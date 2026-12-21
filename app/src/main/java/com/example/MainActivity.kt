@@ -107,6 +107,9 @@ private fun KromaRootApp(
     val schedule by viewModel.schedule.collectAsStateWithLifecycle()
     val blockedUsers by viewModel.blockedUsers.collectAsStateWithLifecycle()
     val reports by viewModel.reports.collectAsStateWithLifecycle()
+    val communityUi by viewModel.community.ui.collectAsStateWithLifecycle()
+    val communityAuth by viewModel.community.authState.collectAsStateWithLifecycle()
+    val communityQuota by viewModel.community.quotaState.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableIntStateOf(0) }
     var libraryInitialTab by remember { mutableIntStateOf(0) }
@@ -145,6 +148,7 @@ private fun KromaRootApp(
             statusMessage = ui.statusMessage,
             onBack = viewModel::closeFitPreview,
             onConfirmApply = viewModel::applySelectedStatic,
+            isDownloadingOriginal = ui.isDownloadingFitPreview,
         )
         return
     }
@@ -190,14 +194,29 @@ private fun KromaRootApp(
     if (showCommunity) {
         CommunityScreen(
             isBackendConfigured = viewModel.isBackendConfigured,
-            quota = viewModel.getUploadQuota(),
-            posts = ui.communityPosts,
+            authState = communityAuth,
+            isAuthBusy = communityUi.isAuthBusy,
+            quota = communityQuota,
+            posts = communityUi.posts,
+            myUploads = communityUi.myUploads,
+            moderationQueue = communityUi.moderationQueue,
+            uploadProgress = communityUi.uploadProgress,
+            statusMessage = communityUi.statusMessage,
             blockedUsers = blockedUsers,
             reports = reports,
             termsAccepted = settings.termsAcceptedVersion == "1.0",
             onAcceptTerms = viewModel::acceptTerms,
-            onSubmitReport = viewModel::submitReport,
-            onUnblockUser = viewModel::unblockUser,
+            onRefresh = viewModel.community::refresh,
+            onSignIn = viewModel.community::signIn,
+            onSignUp = viewModel.community::signUp,
+            onSignOut = viewModel.community::signOut,
+            onPublishUri = viewModel.community::publishUri,
+            onToggleLike = viewModel.community::toggleLike,
+            onDeletePost = viewModel.community::deletePost,
+            onModeratePost = viewModel.community::moderatePost,
+            onSubmitReport = viewModel.community::submitReport,
+            onBlockUser = viewModel.community::blockUser,
+            onUnblockUser = viewModel.community::unblockUser,
             onBack = { showCommunity = false },
         )
         return
@@ -307,8 +326,10 @@ private fun KromaRootApp(
                             onDeleteLocalMedia = viewModel::deleteLocalMedia,
                             onCreateCollection = viewModel::createCollection,
                             onDeleteCollection = viewModel::deleteCollection,
-                            onExportCollectionsJson = viewModel::exportCollectionsJson,
+                            onExportCollectionsToUri = viewModel::exportCollectionsToUri,
+                            onRestoreCollectionsFromUri = viewModel::restoreCollectionsFromUri,
                             onSavePlaylistAndSchedule = viewModel::savePlaylistAndSchedule,
+                            onDeletePlaylist = viewModel::deletePlaylist,
                             onSetRotationAmoledOnly = viewModel::setRotationAmoledOnly,
                             onSetRotationAutoFetchAmoled = viewModel::setRotationAutoFetchAmoled,
                             onAdvanceRotationNow = viewModel::advanceRotationNow,

@@ -4,12 +4,17 @@ import android.content.Context
 import com.example.core.database.DownloadDao
 import com.example.core.database.DownloadEntity
 import com.example.core.database.WallpaperDao
+import com.example.data.local.orientationFromSize
 import com.example.data.local.toDomain
 import com.example.data.local.toEntity
 import com.example.domain.model.DownloadRecord
 import com.example.domain.model.DownloadState
+import com.example.domain.model.MediaType
 import com.example.domain.model.Wallpaper
 import com.example.domain.policy.LicensePolicy
+import com.example.platform.media.DominantColorExtractor
+import com.example.platform.media.MediaInspectorAndImporter
+import com.example.platform.wallpaper.WallpaperApplyManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -47,7 +52,14 @@ class DownloadManagerRepository(
         // Deduplicate if already downloaded locally
         val existing = downloadDao.getByMediaId(wallpaper.id)
         if (existing != null && existing.state == DownloadState.COMPLETED.name && File(existing.destinationPath).exists()) {
-            return@withContext Result.success(File(existing.destinationPath))
+            val existingFile = File(existing.destinationPath)
+            if (wallpaper.mediaType == MediaType.VIDEO) {
+                val posterFile = MediaInspectorAndImporter.posterFileFor(context, wallpaper.id)
+                if (!posterFile.exists()) {
+                    MediaInspectorAndImporter.extractVideoPoster(existingFile, posterFile)
+                }
+            }
+            return@withContext Result.success(existingFile)
         }
 
         val downloadsDir = File(context.filesDir, "downloads").apply { mkdirs() }
@@ -56,7 +68,7 @@ class DownloadManagerRepository(
             wallpaper.mimeType.contains("webp") -> "webp"
             wallpaper.mimeType.contains("mp4") -> "mp4"
             wallpaper.mimeType.contains("webm") -> "webm"
-            else -> "jpg"
+            else -> if (wallpaper.mediaType == MediaType.VIDEO) "mp4" else "jpg"
         }
         val safeName = wallpaper.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
         val destFile = File(downloadsDir, "$safeName.$ext")
@@ -144,8 +156,48 @@ class DownloadManagerRepository(
                     }
                 }
                 if (destFile.exists()) destFile.delete()
-                tempFile.renameTo(destFile)
-                wallpaperDao.updateLocalPath(wallpaper.id, destFile.absolutePath)
+                if (!tempFile.renameTo(destFile)) {
+                    tempFile.copyTo(destFile, overwrite = true)
+                    tempFile.delete()
+                }
+
+                // Canonical post-download normalization: EXIF upright images + dominant color + video poster
+                var finalW = wallpaper.width
+                var finalH = wallpaper.height
+                var dominantColor = wallpaper.dominantColor
+                if (wallpaper.mediaType == MediaType.VIDEO) {
+                    val posterFile = MediaInspectorAndImporter.posterFileFor(context, wallpaper.id)
+                    if (MediaInspectorAndImporter.extractVideoPoster(destFile, posterFile)) {
+                        dominantColor = DominantColorExtractor.extractFromFile(posterFile) ?: dominantColor
+                    }
+                } else {
+                    val normRes = WallpaperApplyManager.normalizeImageOrientationInPlace(destFile, wallpaper.mimeType)
+                    if (normRes.isSuccess) {
+                        val (nw, nh) = normRes.getOrThrow()
+                        finalW = nw
+                        finalH = nh
+                    } else {
+                        val size = WallpaperApplyManager.readImageSizeWithExif(destFile)
+                        if (size != null) {
+                            finalW = size.first
+                            finalH = size.second
+                        }
+                    }
+                    dominantColor = DominantColorExtractor.extractFromFile(destFile) ?: dominantColor
+                }
+
+                val finalSize = destFile.length().coerceAtLeast(copied)
+                wallpaperDao.updateDownloadedMetadata(
+                    id = wallpaper.id,
+                    path = destFile.absolutePath,
+                    width = finalW,
+                    height = finalH,
+                    aspectRatio = if (finalH > 0) finalW.toFloat() / finalH.toFloat() else wallpaper.aspectRatio,
+                    orientation = orientationFromSize(finalW, finalH).name,
+                    dominantColor = dominantColor,
+                    fileSizeBytes = finalSize,
+                )
+
                 downloadDao.upsert(
                     DownloadEntity(
                         id = downloadId,
@@ -155,8 +207,8 @@ class DownloadManagerRepository(
                         destinationPath = destFile.absolutePath,
                         state = DownloadState.COMPLETED.name,
                         progress = 100,
-                        totalBytes = total.coerceAtLeast(copied),
-                        downloadedBytes = copied,
+                        totalBytes = total.coerceAtLeast(finalSize),
+                        downloadedBytes = finalSize,
                         startedAt = now,
                         completedAt = System.currentTimeMillis(),
                         errorCode = null,
@@ -212,6 +264,7 @@ class DownloadManagerRepository(
     suspend fun removeDownload(record: DownloadRecord, deleteFile: Boolean = true) {
         if (deleteFile) {
             runCatching { File(record.destinationPath).delete() }
+            runCatching { MediaInspectorAndImporter.posterFileFor(context, record.mediaId).delete() }
             wallpaperDao.updateLocalPath(record.mediaId, null)
         }
         downloadDao.deleteById(record.id)

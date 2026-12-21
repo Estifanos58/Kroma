@@ -1,8 +1,10 @@
 package com.example
 
+import com.example.domain.policy.CropPreset
 import com.example.domain.policy.WallpaperCropMath
 import com.example.domain.policy.WallpaperCropSpec
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -69,20 +71,18 @@ class WallpaperCropMathTest {
             normPanX = 0f,
             normPanY = 0f,
         )
-        // Displayed width = 4000, overflow = 3000, half overflow = 1500
         assertEquals(3000f, transform.maxOverflowX, 0.01f)
 
         val (nextX, nextY) = WallpaperCropMath.applyPanDelta(
             currentNormPanX = 0f,
             currentNormPanY = 0f,
-            dragDeltaX = 750f, // finger drags image RIGHT
+            dragDeltaX = 750f,
             dragDeltaY = 0f,
             transform = transform,
         )
         assertEquals(-0.5f, nextX, 0.001f)
         assertEquals(0f, nextY, 0.001f)
 
-        // Confirm preview translation moves image RIGHT (+750f) by exact drag delta
         val shifted = WallpaperCropMath.computePreviewTransform(
             srcWidth = 4000f,
             srcHeight = 2000f,
@@ -100,7 +100,7 @@ class WallpaperCropMathTest {
         val srcW = 3000
         val srcH = 2000
         val phoneSpec = WallpaperCropSpec(zoom = 1.6f, normPanX = 0.35f, normPanY = -0.25f, targetWidthPx = 1080, targetHeightPx = 2340)
-        val previewSpec = phoneSpec.copy(targetWidthPx = 360, targetHeightPx = 780) // exact 1:3 scale
+        val previewSpec = phoneSpec.copy(targetWidthPx = 360, targetHeightPx = 780)
 
         val phoneRect = WallpaperCropMath.computeSourceCropRect(srcW, srcH, phoneSpec)
         val previewRect = WallpaperCropMath.computeSourceCropRect(srcW, srcH, previewSpec)
@@ -128,5 +128,50 @@ class WallpaperCropMathTest {
         )
         assertEquals(1080, smallW)
         assertEquals(2400, smallH)
+    }
+
+    @Test
+    fun cropPresets_computeTargetDimensionsForPortraitAndLandscape() {
+        assertEquals(1080 to 2400, CropPreset.EXACT_PHONE.targetDimensions(1080, 2400))
+        assertEquals(1080 to 2400, CropPreset.RATIO_9_20.targetDimensions(1080, 2400))
+        assertEquals(1080 to 1920, CropPreset.RATIO_9_16.targetDimensions(1080, 2400))
+        assertEquals(1080 to 1080, CropPreset.SQUARE_1_1.targetDimensions(1080, 2400))
+        assertEquals(1920 to 1080, CropPreset.RATIO_9_16.targetDimensions(2400, 1080))
+    }
+
+    @Test
+    fun computeSafeMaxDimension_scalesForHighResPhonesWithoutExceedingCeiling() {
+        assertEquals(2560, WallpaperCropMath.computeSafeMaxDimension(1080, 2400))
+        assertEquals(3200, WallpaperCropMath.computeSafeMaxDimension(1440, 3200))
+        assertEquals(4096, WallpaperCropMath.computeSafeMaxDimension(2160, 4800))
+    }
+
+    @Test
+    fun isUpscaledWarning_flagsLowResolutionOrOverZoomedSources() {
+        val highRes = WallpaperCropSpec(zoom = 1f, targetWidthPx = 1080, targetHeightPx = 2400)
+        assertFalse(WallpaperCropMath.isUpscaledWarning(1440, 3200, highRes))
+
+        val tinySource = WallpaperCropSpec(zoom = 1f, targetWidthPx = 1080, targetHeightPx = 2400)
+        assertTrue(WallpaperCropMath.isUpscaledWarning(540, 1200, tinySource))
+
+        val deepZoom = WallpaperCropSpec(zoom = 3.5f, targetWidthPx = 1080, targetHeightPx = 2400)
+        assertTrue(WallpaperCropMath.isUpscaledWarning(1080, 2400, deepZoom))
+    }
+
+    @Test
+    fun applyExifDimensions_swapsOnlyForTransposedAndQuarterTurnOrientations() {
+        assertEquals(1000 to 2000, WallpaperCropMath.applyExifDimensions(1000, 2000, 1))
+        assertEquals(1000 to 2000, WallpaperCropMath.applyExifDimensions(1000, 2000, 3))
+        assertEquals(2000 to 1000, WallpaperCropMath.applyExifDimensions(1000, 2000, 6))
+        assertEquals(2000 to 1000, WallpaperCropMath.applyExifDimensions(1000, 2000, 8))
+        assertEquals(2000 to 1000, WallpaperCropMath.applyExifDimensions(1000, 2000, 5))
+        assertEquals(2000 to 1000, WallpaperCropMath.applyExifDimensions(1000, 2000, 7))
+    }
+
+    @Test
+    fun aspectRatioMatch_checksToleranceReliably() {
+        assertTrue(WallpaperCropMath.aspectRatioMatch(1080, 2400, 540, 1200))
+        assertFalse(WallpaperCropMath.aspectRatioMatch(2400, 1080, 1080, 2400))
+        assertFalse(WallpaperCropMath.aspectRatioMatch(0, 100, 100, 100))
     }
 }

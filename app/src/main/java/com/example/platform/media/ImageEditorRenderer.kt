@@ -244,9 +244,9 @@ object ImageEditorRenderer {
         applyManager: WallpaperApplyManager,
     ): Result<LocalMediaEntity> = withContext(Dispatchers.IO) {
         runCatching {
-            val src = WallpaperApplyManager.decodeBoundedBitmap(sourceFile, maxDimension = 2560)
-                ?: error("Could not decode source image.")
-            val rendered = render(src, params, maxOutputDim = 2560)
+            val src = WallpaperApplyManager.decodeBoundedBitmapWithExifResult(sourceFile, maxDimension = 3072)
+                .getOrThrow()
+            val rendered = render(src, params, maxOutputDim = 3072)
             src.recycle()
 
             val dir = File(context.filesDir, "exports").apply { mkdirs() }

@@ -22,8 +22,8 @@ import com.example.domain.policy.WallpaperCropSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.max
-import kotlin.math.roundToInt
 
 sealed class ApplyWallpaperResult {
     data class Success(val message: String, val appliedTarget: WallpaperTarget) : ApplyWallpaperResult()
@@ -35,6 +35,11 @@ class WallpaperApplyManager(private val context: Context) {
     private val wallpaperManager: WallpaperManager
         get() = WallpaperManager.getInstance(context)
 
+    /**
+     * Detects the actual physical display viewport dimensions used for wallpaper framing and
+     * exact-fit bitmap rendering. Prefers [WindowManager.getMaximumWindowMetrics] on API 30+,
+     * falling back to [android.view.Display.getRealMetrics] and display metrics on older versions.
+     */
     fun getRealScreenSizePx(): Pair<Int, Int> {
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -51,6 +56,22 @@ class WallpaperApplyManager(private val context: Context) {
         } else {
             val resDm = context.resources.displayMetrics
             resDm.widthPixels.coerceAtLeast(1080) to resDm.heightPixels.coerceAtLeast(2400)
+        }
+    }
+
+    /**
+     * Returns wallpaper manager desired dimensions when valid, or falls back to the real display
+     * size for exact non-scrolling framing.
+     */
+    fun getWallpaperDesiredSizePx(preferExactScreen: Boolean = true): Pair<Int, Int> {
+        val screen = getRealScreenSizePx()
+        if (preferExactScreen) return screen
+        val desiredW = wallpaperManager.desiredMinimumWidth
+        val desiredH = wallpaperManager.desiredMinimumHeight
+        return if (desiredW >= screen.first && desiredH >= screen.second && desiredW <= 8192 && desiredH <= 8192) {
+            desiredW to desiredH
+        } else {
+            screen
         }
     }
 
@@ -74,83 +95,130 @@ class WallpaperApplyManager(private val context: Context) {
             targetHeightPx = screenH,
         )).clamped()
 
-        val decoded = decodeBoundedBitmapWithExif(file, maxDimension = 3072)
-            ?: return@withContext ApplyWallpaperResult.Error("Unable to decode image file.")
-
-        val cropRect = WallpaperCropMath.computeSourceCropRect(
-            srcWidth = decoded.width,
-            srcHeight = decoded.height,
-            spec = effectiveSpec,
+        val maxDim = WallpaperCropMath.computeSafeMaxDimension(
+            effectiveSpec.targetWidthPx,
+            effectiveSpec.targetHeightPx,
         )
-        val cropped = runCatching {
-            Bitmap.createBitmap(decoded, cropRect.left, cropRect.top, cropRect.width, cropRect.height)
-        }.getOrElse { decoded }
 
-        val (outW, outH) = WallpaperCropMath.computeOutputDimensions(
-            targetWidthPx = effectiveSpec.targetWidthPx,
-            targetHeightPx = effectiveSpec.targetHeightPx,
-            maxDimension = 2560,
-        )
-        val finalBitmap = if (cropped.width != outW || cropped.height != outH) {
-            runCatching { Bitmap.createScaledBitmap(cropped, outW, outH, true) }.getOrElse { cropped }
-        } else {
-            cropped
+        val decodedResult = decodeBoundedBitmapWithExifResult(file, maxDimension = maxDim)
+        val decoded = decodedResult.getOrElse { err ->
+            return@withContext ApplyWallpaperResult.Error(
+                "Unable to decode or normalize image orientation: ${err.message ?: "invalid image"}",
+            )
+        }
+
+        val renderedResult = renderExactCropBitmap(decoded, effectiveSpec, maxDimension = maxDim)
+        val finalBitmap = renderedResult.getOrElse { err ->
+            decoded.recycle()
+            return@withContext ApplyWallpaperResult.Error(
+                "Exact crop rendering failed: ${err.message ?: "insufficient memory or invalid crop bounds"}",
+            )
         }
 
         try {
             if (!wallpaperManager.isWallpaperSupported) {
                 return@withContext ApplyWallpaperResult.Error("Wallpaper changes are disabled on this device.")
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !wallpaperManager.isSetWallpaperAllowed) {
+                return@withContext ApplyWallpaperResult.Error("Device policy prevents changing the wallpaper.")
+            }
+
             val exactHint = Rect(0, 0, finalBitmap.width, finalBitmap.height)
             runCatching { wallpaperManager.suggestDesiredDimensions(finalBitmap.width, finalBitmap.height) }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                val flags = when (target) {
-                    WallpaperTarget.HOME -> WallpaperManager.FLAG_SYSTEM
-                    WallpaperTarget.LOCK -> WallpaperManager.FLAG_LOCK
-                    WallpaperTarget.BOTH -> WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK
-                }
-                val resultCode = runCatching {
-                    wallpaperManager.setBitmap(finalBitmap, exactHint, true, flags)
-                }
-                if (resultCode.isSuccess) {
-                    val label = when (target) {
-                        WallpaperTarget.HOME -> "Applied exact fit to Home screen."
-                        WallpaperTarget.LOCK -> "Applied exact fit to Lock screen."
-                        WallpaperTarget.BOTH -> "Applied exact fit to Home & Lock screens."
-                    }
-                    ApplyWallpaperResult.Success(label, target)
-                } else {
-                    if (target == WallpaperTarget.LOCK || target == WallpaperTarget.BOTH) {
-                        val fallback = runCatching {
-                            wallpaperManager.setBitmap(finalBitmap, exactHint, true, WallpaperManager.FLAG_SYSTEM)
-                        }
-                        if (fallback.isSuccess) {
-                            ApplyWallpaperResult.Success(
-                                "Applied exact fit to Home screen (this device blocked direct Lock screen updates).",
-                                WallpaperTarget.HOME,
-                            )
-                        } else {
-                            ApplyWallpaperResult.Error(resultCode.exceptionOrNull()?.message ?: "Failed to apply wallpaper.")
-                        }
-                    } else {
-                        ApplyWallpaperResult.Error(resultCode.exceptionOrNull()?.message ?: "Failed to apply wallpaper.")
-                    }
-                }
+                applyWithFlags(finalBitmap, exactHint, target)
             } else {
                 wallpaperManager.setBitmap(finalBitmap)
-                ApplyWallpaperResult.Success("Applied exact fit wallpaper.", WallpaperTarget.HOME)
+                ApplyWallpaperResult.Success(
+                    "Applied exact fit wallpaper (${finalBitmap.width}×${finalBitmap.height}).",
+                    WallpaperTarget.HOME,
+                )
             }
-        } catch (e: SecurityException) {
+        } catch (_: SecurityException) {
             ApplyWallpaperResult.Error("Permission denied by system wallpaper manager.")
-        } catch (e: OutOfMemoryError) {
+        } catch (_: OutOfMemoryError) {
             ApplyWallpaperResult.Error("Image is too large for device memory.")
         } catch (e: Exception) {
             ApplyWallpaperResult.Error(e.message ?: "Failed to apply wallpaper.")
         } finally {
-            if (finalBitmap !== cropped && finalBitmap !== decoded) finalBitmap.recycle()
-            if (cropped !== decoded) cropped.recycle()
+            if (finalBitmap !== decoded) finalBitmap.recycle()
             decoded.recycle()
+        }
+    }
+
+    private fun applyWithFlags(
+        finalBitmap: Bitmap,
+        exactHint: Rect,
+        target: WallpaperTarget,
+    ): ApplyWallpaperResult {
+        val sizeTag = "${finalBitmap.width}×${finalBitmap.height}"
+        return when (target) {
+            WallpaperTarget.HOME -> {
+                val res = runCatching {
+                    wallpaperManager.setBitmap(finalBitmap, exactHint, true, WallpaperManager.FLAG_SYSTEM)
+                }
+                if (res.isSuccess) {
+                    ApplyWallpaperResult.Success("Applied exact fit to Home screen ($sizeTag).", WallpaperTarget.HOME)
+                } else {
+                    ApplyWallpaperResult.Error(res.exceptionOrNull()?.message ?: "Failed to apply Home screen wallpaper.")
+                }
+            }
+            WallpaperTarget.LOCK -> {
+                val res = runCatching {
+                    wallpaperManager.setBitmap(finalBitmap, exactHint, true, WallpaperManager.FLAG_LOCK)
+                }
+                if (res.isSuccess) {
+                    ApplyWallpaperResult.Success("Applied exact fit to Lock screen ($sizeTag).", WallpaperTarget.LOCK)
+                } else {
+                    // Do NOT silently overwrite the Home screen when the user explicitly chose Lock only.
+                    ApplyWallpaperResult.Error(
+                        "This device blocked direct Lock screen updates (${res.exceptionOrNull()?.message ?: "unsupported"}). Choose Home or Both to apply instead.",
+                    )
+                }
+            }
+            WallpaperTarget.BOTH -> {
+                val combined = runCatching {
+                    wallpaperManager.setBitmap(
+                        finalBitmap,
+                        exactHint,
+                        true,
+                        WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK,
+                    )
+                }
+                if (combined.isSuccess) {
+                    return ApplyWallpaperResult.Success(
+                        "Applied exact fit to Home & Lock screens ($sizeTag).",
+                        WallpaperTarget.BOTH,
+                    )
+                }
+                // Try individually so we report the exact outcome honestly.
+                val homeRes = runCatching {
+                    wallpaperManager.setBitmap(finalBitmap, exactHint, true, WallpaperManager.FLAG_SYSTEM)
+                }
+                val lockRes = runCatching {
+                    wallpaperManager.setBitmap(finalBitmap, exactHint, true, WallpaperManager.FLAG_LOCK)
+                }
+                when {
+                    homeRes.isSuccess && lockRes.isSuccess -> ApplyWallpaperResult.Success(
+                        "Applied exact fit to Home & Lock screens ($sizeTag).",
+                        WallpaperTarget.BOTH,
+                    )
+                    homeRes.isSuccess -> ApplyWallpaperResult.Success(
+                        "Applied to Home screen only ($sizeTag). This device blocked direct Lock screen updates.",
+                        WallpaperTarget.HOME,
+                    )
+                    lockRes.isSuccess -> ApplyWallpaperResult.Success(
+                        "Applied to Lock screen only ($sizeTag). This device blocked Home screen updates.",
+                        WallpaperTarget.LOCK,
+                    )
+                    else -> ApplyWallpaperResult.Error(
+                        combined.exceptionOrNull()?.message
+                            ?: homeRes.exceptionOrNull()?.message
+                            ?: "Failed to apply wallpaper to Home or Lock screen.",
+                    )
+                }
+            }
         }
     }
 
@@ -258,6 +326,110 @@ class WallpaperApplyManager(private val context: Context) {
     }
 
     companion object {
+        /**
+         * Pure bitmap crop + scale pipeline matching [WallpaperCropMath.computeSourceCropRect]
+         * identically. Fails explicitly rather than silently falling back to an uncropped image.
+         */
+        fun renderExactCropBitmap(
+            decoded: Bitmap,
+            spec: WallpaperCropSpec,
+            maxDimension: Int = WallpaperCropMath.computeSafeMaxDimension(spec.targetWidthPx, spec.targetHeightPx),
+        ): Result<Bitmap> {
+            val safeSpec = spec.clamped()
+            if (decoded.isRecycled || decoded.width <= 0 || decoded.height <= 0) {
+                return Result.failure(IllegalArgumentException("Source bitmap is invalid or empty."))
+            }
+            val cropRect = WallpaperCropMath.computeSourceCropRect(
+                srcWidth = decoded.width,
+                srcHeight = decoded.height,
+                spec = safeSpec,
+            )
+            val cropped = try {
+                Bitmap.createBitmap(decoded, cropRect.left, cropRect.top, cropRect.width, cropRect.height)
+            } catch (e: Throwable) {
+                return Result.failure(IllegalStateException("Crop failed: ${e.message}", e))
+            }
+
+            val (outW, outH) = WallpaperCropMath.computeOutputDimensions(
+                targetWidthPx = safeSpec.targetWidthPx,
+                targetHeightPx = safeSpec.targetHeightPx,
+                maxDimension = maxDimension,
+            )
+
+            return if (cropped.width != outW || cropped.height != outH) {
+                try {
+                    val scaled = Bitmap.createScaledBitmap(cropped, outW, outH, true)
+                    if (scaled !== cropped && cropped !== decoded) cropped.recycle()
+                    Result.success(scaled)
+                } catch (e: Throwable) {
+                    if (cropped !== decoded) cropped.recycle()
+                    Result.failure(IllegalStateException("Scaling failed: ${e.message}", e))
+                }
+            } else {
+                Result.success(cropped)
+            }
+        }
+
+        /**
+         * Normalizes an image file in-place ONLY when its EXIF orientation requires rotation/flip
+         * so that every downstream viewer (Coil, preview, editor, live wallpaper, WallpaperManager)
+         * reads identical upright pixels and dimensions. Returns upright (width, height).
+         */
+        fun normalizeImageOrientationInPlace(file: File, mimeType: String): Result<Pair<Int, Int>> = runCatching {
+            val orientation = runCatching {
+                ExifInterface(file).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+            if (orientation == ExifInterface.ORIENTATION_NORMAL ||
+                orientation == ExifInterface.ORIENTATION_UNDEFINED
+            ) {
+                return@runCatching readImageSizeWithExif(file)
+                    ?: error("Unable to read image dimensions.")
+            }
+
+            val decoded = decodeBoundedBitmapWithExifResult(file, maxDimension = WallpaperCropMath.MAX_HIGH_RES_CAP)
+                .getOrThrow()
+            val format = when {
+                mimeType.contains("png") -> Bitmap.CompressFormat.PNG
+                mimeType.contains("webp") -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Bitmap.CompressFormat.WEBP_LOSSY
+                } else {
+                    @Suppress("DEPRECATION")
+                    Bitmap.CompressFormat.WEBP
+                }
+                else -> Bitmap.CompressFormat.JPEG
+            }
+            val quality = if (format == Bitmap.CompressFormat.PNG) 100 else 95
+            val temp = File(file.parentFile, "${file.name}.norm")
+            try {
+                FileOutputStream(temp).use { out ->
+                    if (!decoded.compress(format, quality, out)) {
+                        error("Failed to compress EXIF-normalized image.")
+                    }
+                }
+                if (format == Bitmap.CompressFormat.JPEG) {
+                    runCatching {
+                        val exif = ExifInterface(temp)
+                        exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+                        exif.saveAttributes()
+                    }
+                }
+                if (!temp.renameTo(file)) {
+                    temp.copyTo(file, overwrite = true)
+                    temp.delete()
+                }
+                decoded.width to decoded.height
+            } catch (e: Throwable) {
+                temp.delete()
+                throw e
+            } finally {
+                decoded.recycle()
+            }
+        }
+
         fun readImageSizeWithExif(file: File): Pair<Int, Int>? {
             if (!file.exists()) return null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -266,23 +438,16 @@ class WallpaperApplyManager(private val context: Context) {
             val orientation = runCatching {
                 ExifInterface(file).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
             }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-            return if (
-                orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
-                orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
-                orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
-                orientation == ExifInterface.ORIENTATION_TRANSVERSE
-            ) {
-                bounds.outHeight to bounds.outWidth
-            } else {
-                bounds.outWidth to bounds.outHeight
-            }
+            return WallpaperCropMath.applyExifDimensions(bounds.outWidth, bounds.outHeight, orientation)
         }
 
-        fun decodeBoundedBitmapWithExif(file: File, maxDimension: Int = 2560): Bitmap? {
-            val raw = decodeBoundedBitmap(file, maxDimension) ?: return null
+        fun decodeBoundedBitmapWithExifResult(file: File, maxDimension: Int = 2560): Result<Bitmap> {
+            val raw = decodeBoundedBitmap(file, maxDimension)
+                ?: return Result.failure(IllegalStateException("Failed to decode bitmap from ${file.name}."))
             val orientation = runCatching {
                 ExifInterface(file).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
             }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
             val matrix = Matrix().apply {
                 when (orientation) {
                     ExifInterface.ORIENTATION_ROTATE_90 -> postRotate(90f)
@@ -298,17 +463,25 @@ class WallpaperApplyManager(private val context: Context) {
                         postRotate(270f)
                         postScale(-1f, 1f)
                     }
-                    else -> return raw
+                    else -> return Result.success(raw)
                 }
             }
-            val rotated = runCatching {
-                Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
-            }.getOrDefault(raw)
-            if (rotated !== raw) raw.recycle()
-            return rotated
+            return try {
+                val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+                if (rotated !== raw) raw.recycle()
+                Result.success(rotated)
+            } catch (e: Throwable) {
+                raw.recycle()
+                Result.failure(IllegalStateException("EXIF orientation transform failed: ${e.message}", e))
+            }
+        }
+
+        fun decodeBoundedBitmapWithExif(file: File, maxDimension: Int = 2560): Bitmap? {
+            return decodeBoundedBitmapWithExifResult(file, maxDimension).getOrNull()
         }
 
         fun decodeBoundedBitmap(file: File, maxDimension: Int = 2048): Bitmap? {
+            if (!file.exists()) return null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -321,7 +494,12 @@ class WallpaperApplyManager(private val context: Context) {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            return BitmapFactory.decodeFile(file.absolutePath, opts)
+            return try {
+                BitmapFactory.decodeFile(file.absolutePath, opts)
+            } catch (_: OutOfMemoryError) {
+                opts.inSampleSize = sampleSize * 2
+                runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }.getOrNull()
+            }
         }
     }
 }

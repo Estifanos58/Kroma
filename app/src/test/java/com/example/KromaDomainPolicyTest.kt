@@ -22,7 +22,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.time.LocalDate
+import java.util.Calendar
+import java.util.TimeZone
 import kotlin.random.Random
 
 class KromaDomainPolicyTest {
@@ -59,9 +60,11 @@ class KromaDomainPolicyTest {
     @Test
     fun `daily wallpaper selection is deterministic for same date`() {
         val sample = (1..10).map { dummyWallpaper("id_$it") }
-        val date = LocalDate.of(2026, 12, 21)
-        val first = DiscoveryLogic.selectWallpaperOfTheDay(sample, date)
-        val second = DiscoveryLogic.selectWallpaperOfTheDay(sample, date)
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            set(2026, Calendar.DECEMBER, 21, 10, 0, 0)
+        }
+        val first = DiscoveryLogic.selectWallpaperOfTheDay(sample, cal)
+        val second = DiscoveryLogic.selectWallpaperOfTheDay(sample, cal)
         assertEquals(first?.id, second?.id)
     }
 
@@ -194,24 +197,33 @@ class KromaDomainPolicyTest {
 
     @Test
     fun `schedule window and next run calculation support hourly daily and overnight windows`() {
-        val zone = java.time.ZoneId.of("UTC")
-        val startMs = java.time.ZonedDateTime.of(2026, 12, 21, 10, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val utc = TimeZone.getTimeZone("UTC")
+        val startMs = Calendar.getInstance(utc).apply {
+            set(2026, Calendar.DECEMBER, 21, 10, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
 
-        val nextHour = RotationLogic.calculateNextRunAt(startMs, RotationInterval.ONE_HOUR, zoneId = zone)
+        val nextHour = RotationLogic.calculateNextRunAt(startMs, RotationInterval.ONE_HOUR, timeZone = utc)
         assertEquals(startMs + 3_600_000L, nextHour)
 
-        val nextDay = RotationLogic.calculateNextRunAt(startMs, RotationInterval.DAILY, zoneId = zone)
+        val nextDay = RotationLogic.calculateNextRunAt(startMs, RotationInterval.DAILY, timeZone = utc)
         assertEquals(startMs + 86_400_000L, nextDay)
 
-        val eveningMs = java.time.ZonedDateTime.of(2026, 12, 21, 21, 30, 0, 0, zone).toInstant().toEpochMilli()
+        val eveningMs = Calendar.getInstance(utc).apply {
+            set(2026, Calendar.DECEMBER, 21, 21, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
         val clampedMorning = RotationLogic.calculateNextRunAt(
             eveningMs,
             RotationInterval.ONE_HOUR,
             windowStartHour = 8,
             windowEndHour = 22,
-            zoneId = zone,
+            timeZone = utc,
         )
-        val expectedMorning = java.time.ZonedDateTime.of(2026, 12, 22, 8, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val expectedMorning = Calendar.getInstance(utc).apply {
+            set(2026, Calendar.DECEMBER, 22, 8, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
         assertEquals(expectedMorning, clampedMorning)
 
         assertTrue(RotationLogic.isWithinScheduleWindow(23, startHour = 22, endHour = 6))

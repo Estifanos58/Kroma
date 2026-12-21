@@ -68,6 +68,7 @@ import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperCategories
 import com.example.domain.model.WallpaperOrientation
 import com.example.domain.model.WallpaperQuery
+import com.example.domain.policy.DominantColorBucket
 import com.example.ui.components.EmptyGalleryState
 import com.example.ui.components.IssueBanner
 import com.example.ui.components.KromaAmbientBackdrop
@@ -99,6 +100,7 @@ fun ExploreScreen(
         if (query.orientation != null) count++
         if (query.providerFilter != null) count++
         if (query.categoryId != null) count++
+        if (query.dominantColor != null) count++
         if (query.sort != SortOption.RELEVANCE) count++
         count
     }
@@ -218,6 +220,38 @@ fun ExploreScreen(
                                 onSearch()
                             }
                         }
+                    }
+                    items(DominantColorBucket.entries.size) { idx ->
+                        val bucket = DominantColorBucket.entries[idx]
+                        val selected = query.dominantColor.equals(bucket.key, ignoreCase = true)
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                onQueryChange(
+                                    query.copy(
+                                        dominantColor = if (selected) null else bucket.key,
+                                        page = 1,
+                                    ),
+                                )
+                                onSearch()
+                            },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(bucket.swatchHex)),
+                                )
+                            },
+                            label = { Text(bucket.label.substringBefore(" /")) },
+                            shape = RoundedCornerShape(999.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.86f),
+                                selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                                selectedLabelColor = MaterialTheme.colorScheme.primary,
+                            ),
+                            modifier = Modifier.testTag("explore_color_${bucket.key}"),
+                        )
                     }
                 }
             }
@@ -365,6 +399,31 @@ fun ExploreScreen(
                                 onQueryChange(query.copy(licenseAllowList = next))
                             },
                             label = { Text(label) },
+                        )
+                    }
+                }
+
+                Text("Dominant color", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = query.dominantColor == null,
+                        onClick = { onQueryChange(query.copy(dominantColor = null, page = 1)) },
+                        label = { Text("Any color") },
+                    )
+                    DominantColorBucket.entries.forEach { bucket ->
+                        val selected = query.dominantColor.equals(bucket.key, ignoreCase = true)
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onQueryChange(query.copy(dominantColor = if (selected) null else bucket.key, page = 1)) },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(bucket.swatchHex)),
+                                )
+                            },
+                            label = { Text(bucket.label) },
                         )
                     }
                 }

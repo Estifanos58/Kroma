@@ -16,6 +16,7 @@ import com.example.domain.model.DownloadRecord
 import com.example.domain.model.EditorParams
 import com.example.domain.model.GridDensity
 import com.example.domain.model.LiveWallpaperConfig
+import com.example.domain.model.LiveWallpaperMode
 import com.example.domain.model.LocalMedia
 import com.example.domain.model.MediaType
 import com.example.domain.model.ProviderIssue
@@ -34,11 +35,14 @@ import com.example.domain.policy.RotationLogic
 import com.example.domain.policy.WallpaperCropSpec
 import com.example.platform.media.ImageEditorRenderer
 import com.example.platform.media.ImportResult
+import com.example.platform.media.MediaInspectorAndImporter
 import com.example.platform.scheduling.RotationExecutionOutcome
 import com.example.platform.scheduling.RotationScheduler
 import com.example.platform.scheduling.WallpaperRotationWorker
 import com.example.platform.wallpaper.ApplyWallpaperResult
 import com.example.platform.widget.KromaWallpaperWidgetProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -69,6 +73,7 @@ data class DiscoveryUiState(
     val communityPosts: List<CommunityPost> = emptyList(),
     val editingTarget: Pair<File, Wallpaper>? = null,
     val fitPreviewWallpaper: Wallpaper? = null,
+    val isDownloadingFitPreview: Boolean = false,
     val isApplyingWallpaper: Boolean = false,
     val activeToast: String? = null,
 )
@@ -115,15 +120,19 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
         .map { it?.toDomain() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    val blockedUsers: StateFlow<List<BlockedUserEntity>> = container.communityRepository.blockedUsers
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val community = CommunityController(
+        app = app,
+        scope = viewModelScope,
+        communityRepository = container.communityRepository,
+        mediaImporter = container.mediaImporter,
+        onToast = ::toast,
+    )
 
-    val reports: StateFlow<List<ReportEntry>> = container.communityRepository.reports
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
-    val isBackendConfigured: Boolean get() = container.communityRepository.isBackendConfigured
-    val isCommunityUploadsEnabled: Boolean get() = container.communityRepository.isUploadsEnabled
-    fun getUploadQuota() = container.communityRepository.getQuotaStatus()
+    val blockedUsers: StateFlow<List<BlockedUserEntity>> = community.blockedUsers
+    val reports: StateFlow<List<ReportEntry>> = community.reports
+    val isBackendConfigured: Boolean get() = community.isBackendConfigured
+    val isCommunityUploadsEnabled: Boolean get() = community.isUploadsEnabled
+    fun getUploadQuota() = community.getUploadQuota()
 
     private val _ui = MutableStateFlow(DiscoveryUiState())
     val ui: StateFlow<DiscoveryUiState> = _ui.asStateFlow()
@@ -261,11 +270,68 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openFitPreview(wallpaper: Wallpaper) {
-        _ui.update { it.copy(fitPreviewWallpaper = wallpaper, statusMessage = null) }
+        val hasLocal = wallpaper.localFilePath?.let { File(it).exists() } == true
+        if (hasLocal) {
+            _ui.update {
+                it.copy(
+                    fitPreviewWallpaper = wallpaper,
+                    isDownloadingFitPreview = false,
+                    statusMessage = null,
+                )
+            }
+            return
+        }
+        _ui.update {
+            it.copy(
+                fitPreviewWallpaper = wallpaper,
+                isDownloadingFitPreview = true,
+                statusMessage = "Downloading canonical full-resolution image…",
+            )
+        }
+        viewModelScope.launch {
+            val detailed = container.discoveryRepository.getDetails(wallpaper)
+            val dl = container.downloadManager.downloadWallpaper(detailed)
+            if (dl.isSuccess) {
+                val file = dl.getOrThrow()
+                val updated = detailed.copy(localFilePath = file.absolutePath)
+                refreshStorageStats()
+                _ui.update { state ->
+                    if (state.fitPreviewWallpaper?.id == wallpaper.id) {
+                        state.copy(
+                            fitPreviewWallpaper = updated,
+                            selectedWallpaper = if (state.selectedWallpaper?.id == wallpaper.id) updated else state.selectedWallpaper,
+                            isDownloadingFitPreview = false,
+                            statusMessage = null,
+                        )
+                    } else {
+                        state
+                    }
+                }
+            } else {
+                val msg = dl.exceptionOrNull()?.message ?: "Could not download full-resolution image."
+                _ui.update { state ->
+                    if (state.fitPreviewWallpaper?.id == wallpaper.id) {
+                        state.copy(
+                            isDownloadingFitPreview = false,
+                            statusMessage = msg,
+                            activeToast = msg,
+                        )
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
     }
 
     fun closeFitPreview() {
-        _ui.update { it.copy(fitPreviewWallpaper = null, isApplyingWallpaper = false) }
+        _ui.update {
+            it.copy(
+                fitPreviewWallpaper = null,
+                isDownloadingFitPreview = false,
+                isApplyingWallpaper = false,
+            )
+        }
     }
 
     fun getRealScreenSizePx(): Pair<Int, Int> = container.wallpaperApplyManager.getRealScreenSizePx()
@@ -354,7 +420,17 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun prepareLiveWallpaper(config: LiveWallpaperConfig) {
         viewModelScope.launch {
-            container.settingsRepository.saveLiveWallpaperConfig(config)
+            var updatedConfig = config
+            if (config.mode == LiveWallpaperMode.VIDEO && config.posterPath.isBlank()) {
+                val videoFile = File(config.mediaPath)
+                if (videoFile.exists()) {
+                    val posterFile = MediaInspectorAndImporter.posterFileFor(getApplication(), config.mediaPath.hashCode().toString())
+                    if (MediaInspectorAndImporter.extractVideoPoster(videoFile, posterFile)) {
+                        updatedConfig = config.copy(posterPath = posterFile.absolutePath)
+                    }
+                }
+            }
+            container.settingsRepository.saveLiveWallpaperConfig(updatedConfig)
             toast("Live wallpaper configured. Confirm in Android's system preview.")
         }
     }
@@ -367,7 +443,7 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
             uris.forEach { uri ->
                 when (val res = container.mediaImporter.importUri(uri)) {
                     is ImportResult.Success -> {
-                        container.libraryRepository.saveLocalMedia(res.entity)
+                        container.libraryRepository.saveLocalMedia(res.entity, res.dominantColorHex)
                         imported++
                         res.warning?.let { lastMsg = it }
                     }
@@ -464,6 +540,65 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val file = container.libraryRepository.exportCollectionsMetadataJson(collections.value, favoriteIds.value)
             toast("Backup exported to ${file.name}")
+        }
+    }
+
+    fun exportCollectionsToUri(uri: Uri) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val json = container.libraryRepository.buildBackupJsonString(collections.value, favoriteIds.value)
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    } ?: error("Could not open backup destination.")
+                }
+            }
+            if (res.isSuccess) {
+                toast("Library backup JSON saved.")
+            } else {
+                toast("Backup export failed: ${res.exceptionOrNull()?.message}")
+            }
+        }
+    }
+
+    fun restoreCollectionsFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val readRes = withContext(Dispatchers.IO) {
+                runCatching {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                        input.bufferedReader(Charsets.UTF_8).readText()
+                    } ?: error("Could not read selected backup file.")
+                }
+            }
+            val json = readRes.getOrElse { err ->
+                toast("Restore failed: ${err.message}")
+                return@launch
+            }
+            val restoreRes = container.libraryRepository.importCollectionsMetadataJson(json)
+            if (restoreRes.isSuccess) {
+                val summary = restoreRes.getOrThrow()
+                toast("Restored ${summary.collectionsRestored} collection(s), ${summary.itemsLinked} link(s), ${summary.favoritesRestored} favorite(s).")
+            } else {
+                toast("Invalid backup JSON: ${restoreRes.exceptionOrNull()?.message}")
+            }
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        viewModelScope.launch {
+            container.database.playlistDao().deleteById(playlistId)
+            val currentSchedule = schedule.value
+            if (currentSchedule?.playlistId == playlistId) {
+                val fallback = playlists.value.firstOrNull { it.id != playlistId }
+                val updated = if (fallback != null) {
+                    currentSchedule.copy(playlistId = fallback.id)
+                } else {
+                    currentSchedule.copy(enabled = false, paused = false, nextApproximateRunAt = null)
+                }
+                container.database.playlistDao().upsertSchedule(updated.toEntity())
+                RotationScheduler.scheduleOrUpdate(getApplication(), updated)
+            }
+            toast("Playlist deleted.")
         }
     }
 
@@ -570,14 +705,11 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun submitReport(targetId: String, targetType: String, reason: String, details: String) {
-        viewModelScope.launch {
-            container.communityRepository.submitReport(targetId, targetType, reason, details)
-            toast("Report recorded in moderation log.")
-        }
+        community.submitReport(targetId, targetType, reason, details)
     }
 
     fun unblockUser(userId: String) {
-        viewModelScope.launch { container.communityRepository.unblockUser(userId) }
+        community.unblockUser(userId)
     }
 
     fun acceptTerms() {

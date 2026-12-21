@@ -1,6 +1,8 @@
 package com.example.data.provider
 
+import com.example.domain.model.LicenseInfo
 import com.example.domain.model.MediaType
+import com.example.domain.model.ProviderIssue
 import com.example.domain.model.ProviderPage
 import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperOrientation
@@ -10,6 +12,7 @@ import com.squareup.moshi.Json
 import retrofit2.http.GET
 import retrofit2.http.Path
 import retrofit2.http.Query
+import java.util.Locale
 
 interface NasaApi {
     @GET("search")
@@ -52,6 +55,133 @@ data class NasaAssetResponse(val collection: NasaAssetCollection? = null)
 data class NasaAssetCollection(val items: List<NasaAssetItem> = emptyList())
 data class NasaAssetItem(val href: String = "")
 
+/**
+ * Item-level NASA media rights evaluator.
+ * NASA generally places NASA-created works in the public domain, EXCEPT for:
+ * - Third-party copyrighted works, wire agencies, and "All rights reserved" credits.
+ * - Non-commercial (NC) or No-derivatives (ND) partner licenses.
+ * - Partner agency credits (e.g., ESA, CSA, JAXA, STScI) which require attribution and must NOT
+ *   be mislabeled as unconditional U.S. Gov Public Domain.
+ */
+object NasaRightsEvaluator {
+
+    private val restrictedTerms = listOf(
+        "©",
+        "all rights reserved",
+        "permission required",
+        "copyrighted",
+        "copyright ",
+        "by-nc",
+        "cc nc",
+        "non-commercial",
+        "noncommercial",
+        "by-nd",
+        "no derivatives",
+        "noderiv",
+        "getty",
+        "shutterstock",
+        "reuters",
+        "associated press",
+        "ap photo",
+        "afp",
+        "alamy",
+        "istock",
+        "used with permission",
+        "courtesy of",
+        "third-party",
+        "third party copyright",
+        "editorial use only",
+        "apod",
+        "astronomy picture of the day",
+    )
+
+    private val externalAgencyAttributionTerms = listOf(
+        "esa/",
+        "esa ",
+        "european space agency",
+        "jaxa",
+        "csa",
+        "canadian space agency",
+        "stsci",
+        "eso/",
+        "cnes",
+        "dlr",
+        "roscosmos",
+        "isro",
+        "ariane",
+        "spacex",
+        "boeing",
+        "lockheed",
+        "northrop",
+    )
+
+    private val logoOrInsigniaTerms = listOf(
+        "nasa logo",
+        "nasa meatball",
+        "nasa worm",
+        "insignia",
+        "mission patch",
+        "official seal",
+        "emblem",
+    )
+
+    fun evaluate(meta: NasaDataDto, creator: String): LicenseInfo? {
+        val combinedText = listOfNotNull(
+            meta.title,
+            LicensePolicy.stripHtml(meta.description),
+            meta.photographer,
+            meta.secondaryCreator,
+            meta.center,
+            meta.keywords?.joinToString(" "),
+        ).joinToString(" ").lowercase(Locale.US)
+
+        // Exclude explicit third-party copyright, wire-service, NC, or ND restrictions
+        if (restrictedTerms.any { combinedText.contains(it) }) {
+            return null
+        }
+
+        // Check for identifiable NASA insignia / logos (cannot be redistributed freely as generic brands)
+        val hasLogoNotice = logoOrInsigniaTerms.any { combinedText.contains(it) }
+        if (hasLogoNotice) {
+            return null
+        }
+
+        val hasPartnerAgency = externalAgencyAttributionTerms.any { combinedText.contains(it) }
+        val safeTitle = meta.title?.takeIf { it.isNotBlank() }?.trim() ?: meta.nasaId
+        val attribution = "Credit: $creator — \"$safeTitle\" (NASA Image & Video Library)"
+
+        return if (hasPartnerAgency) {
+            LicenseInfo(
+                licenseId = "by",
+                licenseName = "Partner Attribution Required",
+                licenseUri = "https://www.nasa.gov/nasa-brand-center/images-and-media/",
+                rightsStatement = "Joint/partner agency credit detected. Retain attribution and do not imply agency endorsement.",
+                attributionText = attribution,
+                isDownloadAllowed = true,
+                isEditableAllowed = true,
+                isRedistributionAllowed = true,
+                isAttributionRequired = true,
+                isShareAlike = false,
+                isNoDerivatives = false,
+            )
+        } else {
+            LicenseInfo(
+                licenseId = "pdm",
+                licenseName = "NASA Public Domain",
+                licenseUri = "https://www.nasa.gov/nasa-brand-center/images-and-media/",
+                rightsStatement = "Generally not subject to copyright in the U.S. Non-endorsement rules apply; verify individual source page before commercial redistribution.",
+                attributionText = attribution,
+                isDownloadAllowed = true,
+                isEditableAllowed = true,
+                isRedistributionAllowed = true,
+                isAttributionRequired = true,
+                isShareAlike = false,
+                isNoDerivatives = false,
+            )
+        }
+    }
+}
+
 class NasaProvider(
     private val api: NasaApi,
 ) : WallpaperProvider {
@@ -71,11 +201,17 @@ class NasaProvider(
         val response = api.search(query = term, mediaType = typeParam, page = query.page)
         val items = response.collection?.items.orEmpty()
         val normalized = items.take(query.pageSize).mapNotNull { it.toDomain(query.categoryId) }
+        val excludedCount = items.take(query.pageSize).size - normalized.size
         return ProviderPage(
             items = normalized,
             page = query.page,
             hasMore = items.size >= 50,
             providerId = providerId,
+            errors = if (excludedCount > 0 && normalized.isEmpty()) {
+                listOf(ProviderIssue(providerId, "Excluded $excludedCount NASA item(s) due to third-party credits or insignia restrictions."))
+            } else {
+                emptyList()
+            },
         )
     }
 
@@ -119,13 +255,7 @@ class NasaProvider(
             ?: meta.center?.takeIf { it.isNotBlank() }?.let { "NASA/$it" }
             ?: "NASA"
 
-        val license = LicensePolicy.evaluate(
-            rawSlug = null,
-            creator = creator,
-            title = meta.title ?: nasaId,
-            rightsStatement = "NASA media asset (review third-party credits, logos, and non-endorsement rules).",
-            forcePublicDomain = true,
-        ) ?: return null
+        val license = NasaRightsEvaluator.evaluate(meta, creator) ?: return null
 
         return Wallpaper(
             id = "nasa:$nasaId",
@@ -139,7 +269,7 @@ class NasaProvider(
             categoryIds = listOfNotNull(categoryId ?: "space"),
             previewUri = thumb,
             thumbnailUri = thumb,
-            downloadUri = if (isVideo) null else thumb, // Video manifest resolved lazily in getDetails()
+            downloadUri = if (isVideo) null else thumb, // Video & high-res image manifest resolved in getDetails()
             sourcePageUri = "https://images.nasa.gov/details/$nasaId",
             license = license,
             mimeType = if (isVideo) "video/mp4" else "image/jpeg",

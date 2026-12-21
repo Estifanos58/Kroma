@@ -1,0 +1,134 @@
+package com.example
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import androidx.exifinterface.media.ExifInterface
+import com.example.domain.policy.WallpaperCropMath
+import com.example.domain.policy.WallpaperCropSpec
+import com.example.platform.wallpaper.WallpaperApplyManager
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.io.FileOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class PreviewVsRenderedImageTest {
+
+    private fun buildFourQuadrantBitmap(width: Int = 800, height: Int = 400): Bitmap {
+        val pixels = IntArray(width * height)
+        val halfW = width / 2
+        val halfH = height / 2
+        for (y in 0 until height) {
+            val rowOffset = y * width
+            val top = y < halfH
+            for (x in 0 until width) {
+                val left = x < halfW
+                pixels[rowOffset + x] = when {
+                    top && left -> Color.RED
+                    top && !left -> Color.GREEN
+                    !top && left -> Color.BLUE
+                    else -> Color.YELLOW
+                }
+            }
+        }
+        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+            setPixels(pixels, 0, width, 0, 0, width, height)
+        }
+    }
+
+    @Test
+    fun renderExactCropBitmap_leftAndRightPanMatchPreviewSourcePixels() {
+        val src = buildFourQuadrantBitmap(width = 800, height = 400)
+        val leftSpec = WallpaperCropSpec(zoom = 1f, normPanX = -1f, normPanY = 0f, targetWidthPx = 200, targetHeightPx = 400)
+        val rightSpec = WallpaperCropSpec(zoom = 1f, normPanX = 1f, normPanY = 0f, targetWidthPx = 200, targetHeightPx = 400)
+
+        val leftOut = WallpaperApplyManager.renderExactCropBitmap(src, leftSpec, maxDimension = 2560).getOrThrow()
+        val rightOut = WallpaperApplyManager.renderExactCropBitmap(src, rightSpec, maxDimension = 2560).getOrThrow()
+
+        assertEquals(200, leftOut.width)
+        assertEquals(400, leftOut.height)
+        assertEquals(Color.RED, leftOut.getPixel(100, 100))
+        assertEquals(Color.BLUE, leftOut.getPixel(100, 300))
+
+        assertEquals(200, rightOut.width)
+        assertEquals(400, rightOut.height)
+        assertEquals(Color.GREEN, rightOut.getPixel(100, 100))
+        assertEquals(Color.YELLOW, rightOut.getPixel(100, 300))
+
+        // Confirm crop rect reported by shared math matches the left/right edges
+        val rectLeft = WallpaperCropMath.computeSourceCropRect(800, 400, leftSpec)
+        val rectRight = WallpaperCropMath.computeSourceCropRect(800, 400, rightSpec)
+        assertEquals(0, rectLeft.left)
+        assertEquals(600, rectRight.left)
+
+        leftOut.recycle()
+        rightOut.recycle()
+        src.recycle()
+    }
+
+    @Test
+    fun renderExactCropBitmap_zoomedTopRightQuadrantMatchesPreviewRect() {
+        val src = buildFourQuadrantBitmap(width = 800, height = 800)
+        val spec = WallpaperCropSpec(zoom = 2f, normPanX = 1f, normPanY = -1f, targetWidthPx = 300, targetHeightPx = 300)
+
+        val rect = WallpaperCropMath.computeSourceCropRect(800, 800, spec)
+        assertEquals(400, rect.left)
+        assertEquals(0, rect.top)
+        assertEquals(400, rect.width)
+        assertEquals(400, rect.height)
+
+        val out = WallpaperApplyManager.renderExactCropBitmap(src, spec, maxDimension = 2560).getOrThrow()
+        assertEquals(300, out.width)
+        assertEquals(300, out.height)
+        assertEquals(Color.GREEN, out.getPixel(150, 150))
+
+        out.recycle()
+        src.recycle()
+    }
+
+    @Test
+    fun renderExactCropBitmap_failsExplicitlyForRecycledBitmap() {
+        val bmp = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        bmp.recycle()
+        val result = WallpaperApplyManager.renderExactCropBitmap(
+            bmp,
+            WallpaperCropSpec(zoom = 1f, targetWidthPx = 100, targetHeightPx = 200),
+        )
+        assertTrue(result.isFailure)
+    }
+
+    @Test
+    fun normalizeImageOrientationInPlace_rotatesExif90AndClearsTag() {
+        val tempFile = File.createTempFile("kroma_exif_test_", ".jpg")
+        try {
+            val raw = Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(Color.CYAN)
+            }
+            FileOutputStream(tempFile).use { out ->
+                raw.compress(Bitmap.CompressFormat.JPEG, 95, out)
+            }
+            raw.recycle()
+
+            val exifBefore = ExifInterface(tempFile)
+            exifBefore.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_ROTATE_90.toString())
+            exifBefore.saveAttributes()
+
+            val preSize = WallpaperApplyManager.readImageSizeWithExif(tempFile)
+            assertEquals(200 to 400, preSize)
+
+            val normRes = WallpaperApplyManager.normalizeImageOrientationInPlace(tempFile, "image/jpeg").getOrThrow()
+            assertEquals(200 to 400, normRes)
+
+            val exifAfter = ExifInterface(tempFile)
+            val orientationAfter = exifAfter.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            assertEquals(ExifInterface.ORIENTATION_NORMAL, orientationAfter)
+        } finally {
+            tempFile.delete()
+        }
+    }
+}
