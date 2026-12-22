@@ -1,0 +1,21 @@
+name = "kroma-community-worker"
+main = "index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+COMMUNITY_UPLOADS_ENABLED = "false"
+ALLOWED_IMAGE_MB = "20"
+ALLOWED_VIDEO_MB = "100"
+DAILY_UPLOAD_LIMIT = "5"
+PROJECT_STORAGE_THRESHOLD_GB = "8"
+# SUPABASE_URL = "https://YOUR_PROJECT.supabase.co"
+# SUPABASE_ANON_KEY = "YOUR_SUPABASE_ANON_KEY"
+# ALLOWED_ORIGIN = "https://kroma.example"
+
+# Bind your private R2 bucket (do NOT enable public r2.dev access; all media is gated via /api/media/*):
+# [[r2_buckets]]
+# binding = "R2_BUCKET"
+# bucket_name = "kroma-community-media"
+
+# Required secret (set via `wrangler secret put SUPABASE_SERVICE_ROLE_KEY`, never commit):
+# SUPABASE_SERVICE_ROLE_KEY

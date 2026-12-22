@@ -1,6 +1,10 @@
 package com.example.platform.livewallpaper
 
+import android.animation.ValueAnimator
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -13,15 +17,21 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.net.Uri
+import android.os.PowerManager
 import android.service.wallpaper.WallpaperService
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.view.SurfaceHolder
+import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.example.core.database.KromaDatabase
 import com.example.core.datastore.SettingsRepository
 import com.example.domain.model.LiveWallpaperConfig
 import com.example.domain.model.LiveWallpaperMode
+import com.example.domain.model.MediaType
 import com.example.platform.media.MediaInspectorAndImporter
 import com.example.platform.wallpaper.WallpaperApplyManager
 import kotlinx.coroutines.CoroutineScope
@@ -32,7 +42,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.roundToInt
+
 
 /**
  * Android WallpaperService supporting:
@@ -53,33 +65,130 @@ class KromaLiveWallpaperService : WallpaperService() {
             applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         }
 
+        private val powerManager by lazy {
+            applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        }
+
         private var exoPlayer: ExoPlayer? = null
         private var config: LiveWallpaperConfig = LiveWallpaperConfig()
         private var loadJob: Job? = null
         private var posterJob: Job? = null
+        private var rotateJob: Job? = null
         private var posterBitmap: Bitmap? = null
+        private var previousBitmap: Bitmap? = null
+        private var crossfadeAlpha: Float = 1f
+        private var crossfadeAnimator: ValueAnimator? = null
         private var visibleState: Boolean = false
         private var scrollOffsetX: Float = 0.5f
         private var motionState: ParallaxMotionState = ParallaxMotionState()
         private var activeSensorType: ParallaxSensorType = ParallaxSensorType.NONE
         private var surfaceReady: Boolean = false
+        private var powerSaveReceiverRegistered: Boolean = false
+
+        // Reusable drawing objects to avoid per-frame GC allocations
+        private val dstRect = Rect()
+        private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val crossfadePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val fallbackPaint = Paint()
+        private var cachedFallbackWidth: Float = -1f
+        private var cachedFallbackHeight: Float = -1f
+
+        private val gestureDetector by lazy {
+            GestureDetector(
+                applicationContext,
+                object : GestureDetector.SimpleOnGestureListener() {
+                    override fun onDoubleTap(e: MotionEvent): Boolean {
+                        if (config.doubleTapToRotate && config.mode == LiveWallpaperMode.PARALLAX_IMAGE) {
+                            cycleToNextWallpaperWithCrossfade()
+                            return true
+                        }
+                        return false
+                    }
+                },
+            )
+        }
+
+        // Idle tracking to skip redundant canvas locks/draws when parallax settles
+        private var lastDrawnBitmapId: Int = 0
+        private var lastDrawnLeft: Int = Int.MIN_VALUE
+        private var lastDrawnTop: Int = Int.MIN_VALUE
+        private var lastDrawnRight: Int = Int.MIN_VALUE
+        private var lastDrawnBottom: Int = Int.MIN_VALUE
+
+
+        private val powerSaveReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == PowerManager.ACTION_POWER_SAVE_MODE_CHANGED && visibleState) {
+                    if (isSystemPowerSaveActive()) {
+                        unregisterSensor()
+                        motionState = ParallaxMotionState()
+                        invalidateLastDraw()
+                        drawStaticOrParallaxFrame(force = true)
+                    } else if (config.mode == LiveWallpaperMode.PARALLAX_IMAGE) {
+                        registerParallaxSensorIfAllowed()
+                    }
+                }
+            }
+        }
+
+        private fun isSystemPowerSaveActive(): Boolean = powerManager?.isPowerSaveMode == true
+
+        private fun invalidateLastDraw() {
+            lastDrawnLeft = Int.MIN_VALUE
+            lastDrawnTop = Int.MIN_VALUE
+            lastDrawnRight = Int.MIN_VALUE
+            lastDrawnBottom = Int.MIN_VALUE
+        }
+
+        private fun registerPowerSaveReceiver() {
+            if (powerSaveReceiverRegistered) return
+            runCatching {
+                ContextCompat.registerReceiver(
+                    applicationContext,
+                    powerSaveReceiver,
+                    IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+                powerSaveReceiverRegistered = true
+            }
+        }
+
+        private fun unregisterPowerSaveReceiver() {
+            if (!powerSaveReceiverRegistered) return
+            runCatching { applicationContext.unregisterReceiver(powerSaveReceiver) }
+            powerSaveReceiverRegistered = false
+        }
+
+        override fun onCreate(surfaceHolder: SurfaceHolder) {
+            super.onCreate(surfaceHolder)
+            setTouchEventsEnabled(true)
+        }
+
+        override fun onTouchEvent(event: MotionEvent) {
+            gestureDetector.onTouchEvent(event)
+            super.onTouchEvent(event)
+        }
 
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
             surfaceReady = true
+            invalidateLastDraw()
             reloadConfigAndStart()
         }
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             super.onSurfaceChanged(holder, format, width, height)
+            invalidateLastDraw()
             if (config.mode == LiveWallpaperMode.PARALLAX_IMAGE || exoPlayer == null) {
-                drawStaticOrParallaxFrame()
+                drawStaticOrParallaxFrame(force = true)
             }
         }
 
         override fun onVisibilityChanged(visible: Boolean) {
             visibleState = visible
             if (visible) {
+                registerPowerSaveReceiver()
+                invalidateLastDraw()
                 reloadConfigAndStart()
             } else {
                 pauseAndReleaseResources()
@@ -108,8 +217,13 @@ class KromaLiveWallpaperService : WallpaperService() {
 
         override fun onDestroy() {
             pauseAndReleaseResources()
+            crossfadeAnimator?.cancel()
+            crossfadeAnimator = null
             loadJob?.cancel()
             posterJob?.cancel()
+            rotateJob?.cancel()
+            previousBitmap?.recycle()
+            previousBitmap = null
             posterBitmap?.recycle()
             posterBitmap = null
             engineScope.cancel()
@@ -251,8 +365,61 @@ class KromaLiveWallpaperService : WallpaperService() {
             posterBitmap = resolvePosterBitmap()
         }
 
+        private fun cycleToNextWallpaperWithCrossfade() {
+            if (rotateJob?.isActive == true) return
+            rotateJob = engineScope.launch {
+                val nextPath = withContext(Dispatchers.IO) {
+                    val db = KromaDatabase.getInstance(applicationContext)
+                    val downloaded = db.wallpaperDao().getDownloaded()
+                        .mapNotNull { it.localFilePath }
+                        .filter { File(it).exists() }
+                    val local = db.localMediaDao().getAll()
+                        .filter { it.mediaType == MediaType.IMAGE.name && !it.managedFilePath.isNullOrBlank() }
+                        .mapNotNull { it.managedFilePath }
+                        .filter { File(it).exists() }
+                    val pool = (downloaded + local).distinct()
+                    if (pool.isEmpty()) return@withContext null
+                    val currentIdx = pool.indexOf(config.mediaPath)
+                    if (currentIdx == -1) pool.first() else pool[(currentIdx + 1) % pool.size]
+                } ?: return@launch
+
+                if (nextPath == config.mediaPath && posterBitmap != null) return@launch
+                val nextBitmap = withContext(Dispatchers.IO) {
+                    WallpaperApplyManager.decodeBoundedBitmapWithExif(File(nextPath), maxDimension = 1920)
+                } ?: return@launch
+
+                crossfadeAnimator?.cancel()
+                previousBitmap?.recycle()
+                previousBitmap = posterBitmap
+                posterBitmap = nextBitmap
+                config = config.copy(mediaPath = nextPath, posterPath = nextPath)
+                launch(Dispatchers.IO) {
+                    runCatching { settingsRepo.saveLiveWallpaperConfig(config) }
+                }
+
+                crossfadeAlpha = 0f
+                invalidateLastDraw()
+                crossfadeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 480L
+                    addUpdateListener { anim ->
+                        crossfadeAlpha = anim.animatedValue as Float
+                        if (visibleState && surfaceReady) {
+                            drawStaticOrParallaxFrame(force = true)
+                        }
+                        if (crossfadeAlpha >= 0.999f) {
+                            previousBitmap?.recycle()
+                            previousBitmap = null
+                        }
+                    }
+                    start()
+                }
+            }
+        }
+
         private fun registerParallaxSensorIfAllowed() {
-            if (!ParallaxMath.isMotionActive(config.parallaxEnabled, config.batterySaver, config.parallaxIntensity)) {
+            if (isSystemPowerSaveActive() ||
+                !ParallaxMath.isMotionActive(config.parallaxEnabled, config.batterySaver, config.parallaxIntensity)
+            ) {
                 unregisterSensor()
                 activeSensorType = ParallaxSensorType.NONE
                 motionState = ParallaxMotionState()
@@ -283,43 +450,84 @@ class KromaLiveWallpaperService : WallpaperService() {
 
         override fun onSensorChanged(event: SensorEvent?) {
             if (!visibleState || event == null || event.values.size < 2) return
-            if (!ParallaxMath.isMotionActive(config.parallaxEnabled, config.batterySaver, config.parallaxIntensity)) {
+            if (isSystemPowerSaveActive() ||
+                !ParallaxMath.isMotionActive(config.parallaxEnabled, config.batterySaver, config.parallaxIntensity)
+            ) {
+                unregisterSensor()
                 return
             }
-            motionState = when (event.sensor.type) {
+            val prev = motionState
+            val next = when (event.sensor.type) {
                 Sensor.TYPE_GYROSCOPE -> ParallaxMath.integrateGyroscope(
-                    state = motionState,
+                    state = prev,
                     angularRateX = event.values[0],
                     angularRateY = event.values[1],
                     timestampNs = event.timestamp,
                     intensity = config.parallaxIntensity,
                 )
                 Sensor.TYPE_ACCELEROMETER -> ParallaxMath.smoothAccelerometer(
-                    state = motionState,
+                    state = prev,
                     accelX = event.values[0],
                     accelY = event.values[1],
                     intensity = config.parallaxIntensity,
                 )
-                else -> motionState
+                else -> prev
             }
-            drawStaticOrParallaxFrame()
+            motionState = next
+            // Idle when parallax settles so we don't lock the canvas on sub-pixel noise
+            if (abs(next.tiltX - prev.tiltX) < 0.0008f && abs(next.tiltY - prev.tiltY) < 0.0008f) {
+                return
+            }
+            drawStaticOrParallaxFrame(force = false)
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
-        private fun drawStaticOrParallaxFrame() {
+        private fun drawStaticOrParallaxFrame(force: Boolean = false) {
             val holder = surfaceHolder
             var canvas: Canvas? = null
             try {
-                canvas = holder.lockCanvas() ?: return
-                val w = canvas.width.toFloat()
-                val h = canvas.height.toFloat()
                 val bmp = posterBitmap
                 if (bmp == null || bmp.isRecycled) {
-                    drawGracefulObsidianFallback(canvas, w, h)
+                    canvas = holder.lockCanvas() ?: return
+                    drawGracefulObsidianFallback(canvas, canvas.width.toFloat(), canvas.height.toFloat())
+                    invalidateLastDraw()
                     return
                 }
 
+                val frame = holder.surfaceFrame
+                val fw = frame.width().toFloat()
+                val fh = frame.height().toFloat()
+                if (!force && fw > 0f && fh > 0f) {
+                    val transform = ParallaxMath.computeTransform(
+                        srcWidth = bmp.width,
+                        srcHeight = bmp.height,
+                        dstWidth = fw,
+                        dstHeight = fh,
+                        intensity = config.parallaxIntensity,
+                        scrollOffsetX = scrollOffsetX,
+                        tiltX = motionState.tiltX,
+                        tiltY = motionState.tiltY,
+                        enabled = config.parallaxEnabled,
+                    )
+                    val left = ((fw - transform.drawWidth) / 2f + transform.shiftX).roundToInt()
+                    val top = ((fh - transform.drawHeight) / 2f + transform.shiftY).roundToInt()
+                    val right = (left + transform.drawWidth).roundToInt()
+                    val bottom = (top + transform.drawHeight).roundToInt()
+                    val bmpId = System.identityHashCode(bmp)
+                    if (bmpId == lastDrawnBitmapId &&
+                        left == lastDrawnLeft &&
+                        top == lastDrawnTop &&
+                        right == lastDrawnRight &&
+                        bottom == lastDrawnBottom
+                    ) {
+                        return
+                    }
+                }
+
+                canvas = holder.lockCanvas() ?: return
+                val w = canvas.width.toFloat()
+                val h = canvas.height.toFloat()
                 canvas.drawColor(Color.BLACK)
                 val transform = ParallaxMath.computeTransform(
                     srcWidth = bmp.width,
@@ -334,15 +542,26 @@ class KromaLiveWallpaperService : WallpaperService() {
                 )
                 val left = ((w - transform.drawWidth) / 2f + transform.shiftX).roundToInt()
                 val top = ((h - transform.drawHeight) / 2f + transform.shiftY).roundToInt()
+                val right = (left + transform.drawWidth).roundToInt()
+                val bottom = (top + transform.drawHeight).roundToInt()
 
-                val dst = Rect(
-                    left,
-                    top,
-                    (left + transform.drawWidth).roundToInt(),
-                    (top + transform.drawHeight).roundToInt(),
-                )
-                val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-                canvas.drawBitmap(bmp, null, dst, paint)
+                dstRect.set(left, top, right, bottom)
+                val prev = previousBitmap
+                if (prev != null && !prev.isRecycled && crossfadeAlpha < 0.999f) {
+                    crossfadePaint.alpha = ((1f - crossfadeAlpha) * 255f).roundToInt().coerceIn(0, 255)
+                    canvas.drawBitmap(prev, null, dstRect, crossfadePaint)
+                    bitmapPaint.alpha = (crossfadeAlpha * 255f).roundToInt().coerceIn(0, 255)
+                    canvas.drawBitmap(bmp, null, dstRect, bitmapPaint)
+                    bitmapPaint.alpha = 255
+                } else {
+                    bitmapPaint.alpha = 255
+                    canvas.drawBitmap(bmp, null, dstRect, bitmapPaint)
+                }
+                lastDrawnBitmapId = System.identityHashCode(bmp)
+                lastDrawnLeft = left
+                lastDrawnTop = top
+                lastDrawnRight = right
+                lastDrawnBottom = bottom
             } catch (_: Exception) {
                 // Safe guard against surface race during teardown
             } finally {
@@ -353,18 +572,21 @@ class KromaLiveWallpaperService : WallpaperService() {
         }
 
         private fun drawGracefulObsidianFallback(canvas: Canvas, w: Float, h: Float) {
-            val grad = Paint().apply {
-                shader = LinearGradient(
+            if (w != cachedFallbackWidth || h != cachedFallbackHeight || fallbackPaint.shader == null) {
+                cachedFallbackWidth = w
+                cachedFallbackHeight = h
+                fallbackPaint.shader = LinearGradient(
                     0f, 0f, w, h,
                     intArrayOf(Color.rgb(5, 7, 12), Color.rgb(16, 28, 34), Color.rgb(10, 8, 22)),
                     floatArrayOf(0f, 0.55f, 1f),
                     Shader.TileMode.CLAMP,
                 )
             }
-            canvas.drawRect(0f, 0f, w, h, grad)
+            canvas.drawRect(0f, 0f, w, h, fallbackPaint)
         }
 
         private fun pauseAndReleaseResources() {
+            unregisterPowerSaveReceiver()
             unregisterSensor()
             releasePlayer()
         }

@@ -1,0 +1,16 @@
+{
+  "name": "kroma-community-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Optional free-tier Cloudflare Worker API for Kroma community publishing and moderation.",
+  "scripts": {
+    "test": "node --test index.test.mjs",
+    "check": "node --check index.js && node --check quota.js",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

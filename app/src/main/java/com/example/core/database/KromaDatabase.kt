@@ -21,9 +21,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ScreenWallpaperStateEntity::class,
         BlockedUserEntity::class,
         ReportEntity::class,
+        EditRecipeEntity::class,
     ],
-    version = 4,
-    exportSchema = false,
+    version = 6,
+    exportSchema = true,
 )
 abstract class KromaDatabase : RoomDatabase() {
     abstract fun wallpaperDao(): WallpaperDao
@@ -35,6 +36,7 @@ abstract class KromaDatabase : RoomDatabase() {
     abstract fun playlistDao(): PlaylistDao
     abstract fun screenWallpaperStateDao(): ScreenWallpaperStateDao
     abstract fun moderationDao(): ModerationDao
+    abstract fun editRecipeDao(): EditRecipeDao
 
     companion object {
         @Volatile
@@ -108,13 +110,48 @@ abstract class KromaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_wallpapers_retrievedAt ON wallpapers (retrievedAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_wallpapers_localFilePath ON wallpapers (localFilePath)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_local_media_origin ON local_media (origin)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_local_media_importedAt ON local_media (importedAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_collections_sortOrder_updatedAt ON collections (sortOrder, updatedAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_favorites_savedAt ON favorites (savedAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_downloads_mediaId ON downloads (mediaId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_downloads_startedAt ON downloads (startedAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_playlists_createdAt ON playlists (createdAt)")
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS edit_recipes (
+                        mediaId TEXT NOT NULL PRIMARY KEY,
+                        paramsJson TEXT NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_edit_recipes_updatedAt ON edit_recipes (updatedAt)")
+            }
+        }
+
         fun getInstance(context: Context): KromaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     KromaDatabase::class.java,
                     "kroma_local.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
+                ).addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6,
+                ).build().also { INSTANCE = it }
             }
         }
     }

@@ -148,11 +148,23 @@ interface HistoryDao {
     @Query("SELECT * FROM history WHERE type = :type ORDER BY timestamp DESC LIMIT :limit")
     fun observeByType(type: String, limit: Int = 50): Flow<List<HistoryEntity>>
 
+    @Query("SELECT * FROM history WHERE type = :type ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getRecentByType(type: String, limit: Int = 20): List<HistoryEntity>
+
+    @Query("SELECT * FROM history WHERE type = 'APPLIED' AND (target = :target OR target = 'BOTH') ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getRecentAppliedForTarget(target: String, limit: Int = 10): List<HistoryEntity>
+
+    @Query("SELECT * FROM history WHERE type = 'APPLIED' ORDER BY timestamp DESC LIMIT :limit")
+    fun observeRecentApplied(limit: Int = 15): Flow<List<HistoryEntity>>
+
     @Insert
     suspend fun insert(entry: HistoryEntity)
 
     @Query("DELETE FROM history WHERE mediaId = :mediaId AND type = :type")
     suspend fun removePrevious(mediaId: String, type: String)
+
+    @Query("DELETE FROM history WHERE rowId = :rowId")
+    suspend fun deleteByRowId(rowId: Long)
 
     @Query("DELETE FROM history WHERE mediaId = :mediaId")
     suspend fun deleteByMediaId(mediaId: String)
@@ -244,3 +256,19 @@ interface ModerationDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertReport(entity: ReportEntity)
 }
+
+@Dao
+interface EditRecipeDao {
+    @Query("SELECT * FROM edit_recipes WHERE mediaId = :mediaId LIMIT 1")
+    suspend fun getByMediaId(mediaId: String): EditRecipeEntity?
+
+    @Query("SELECT * FROM edit_recipes ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<EditRecipeEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: EditRecipeEntity)
+
+    @Query("DELETE FROM edit_recipes WHERE mediaId = :mediaId")
+    suspend fun deleteByMediaId(mediaId: String)
+}
+

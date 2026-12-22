@@ -76,6 +76,10 @@ private val quickModes = listOf(
     QuickMode("Architecture", Icons.AutoMirrored.Rounded.ViewQuilt, "architecture"),
 )
 
+private val QuickModePillShape = RoundedCornerShape(999.dp)
+private val QuickModePillBorder = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.12f))
+private val CollectionChipShape = RoundedCornerShape(16.dp)
+
 @Composable
 fun HomeScreen(
     dailyWallpaper: Wallpaper?,
@@ -96,6 +100,7 @@ fun HomeScreen(
     onWallpaperClick: (Wallpaper) -> Unit,
     onPreviewAndSet: (Wallpaper) -> Unit,
     onToggleFavorite: (Wallpaper) -> Unit,
+    showAmbientBackdrop: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val heroSlides = remember(dailyWallpaper, featured, spaceFeed) {
@@ -120,7 +125,7 @@ fun HomeScreen(
         }
     }
 
-    KromaAmbientBackdrop(modifier = modifier, accentColor = ambientAccent) {
+    KromaAmbientBackdrop(modifier = modifier, accentColor = ambientAccent, enabled = showAmbientBackdrop) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -129,7 +134,7 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             // Editorial Top Header
-            item {
+            item(key = "home_header", contentType = "header") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -196,7 +201,7 @@ fun HomeScreen(
 
             // Cached fallback notice
             if (isShowingCached && (heroSlides.isNotEmpty() || featured.isNotEmpty() || latest.isNotEmpty())) {
-                item {
+                item(key = "home_cached_banner", contentType = "banner") {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -233,7 +238,7 @@ fun HomeScreen(
 
             // Per-source issues (never mark whole app offline for one failing provider)
             if (issues.isNotEmpty()) {
-                item {
+                item(key = "home_provider_issues", contentType = "issues") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -266,7 +271,7 @@ fun HomeScreen(
             }
 
             // Editorial Hero Carousel
-            item {
+            item(key = "home_hero_carousel", contentType = "hero") {
                 if (isLoading && heroSlides.isEmpty()) {
                     LoadingSkeletonCard(
                         aspectRatio = 1.05f,
@@ -283,22 +288,22 @@ fun HomeScreen(
             }
 
             // Quick Mode Strip (exact WallpaperCategories IDs!)
-            item {
+            item(key = "home_quick_modes", contentType = "quick_modes") {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(quickModes, key = { it.categoryId }) { mode ->
+                    items(quickModes, key = { it.categoryId }, contentType = { "quick_mode" }) { mode ->
                         val cat = WallpaperCategories.findById(mode.categoryId)
                         Surface(
                             modifier = Modifier
                                 .height(48.dp)
-                                .clip(RoundedCornerShape(999.dp))
+                                .clip(QuickModePillShape)
                                 .clickable { if (cat != null) onCategoryClick(cat) }
                                 .testTag("quick_mode_${mode.categoryId}"),
-                            shape = RoundedCornerShape(999.dp),
+                            shape = QuickModePillShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
-                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.12f)),
+                            border = QuickModePillBorder,
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 16.dp),
@@ -323,21 +328,21 @@ fun HomeScreen(
             }
 
             // Curated Mood Shelves
-            item {
+            item(key = "home_mood_shelf_section", contentType = "shelf") {
                 KromaSectionHeader("Moods", "Atmospheres built for AMOLED screens")
                 Spacer(modifier = Modifier.height(12.dp))
                 MoodShelfRow(onMoodClick = onCategoryClick)
             }
 
             // Color Palette Discovery Shelf
-            item {
+            item(key = "home_color_shelf_section", contentType = "shelf") {
                 KromaSectionHeader("By Palette", "Browse wallpapers by visual tone")
                 Spacer(modifier = Modifier.height(12.dp))
                 ColorPaletteShelfRow(onColorClick = onColorClick)
             }
 
             // Featured row
-            item {
+            item(key = "home_featured_section", contentType = "shelf") {
                 KromaSectionHeader("Featured", "Curated across open sources")
                 Spacer(modifier = Modifier.height(12.dp))
                 if (isLoading && featured.isEmpty()) {
@@ -345,19 +350,22 @@ fun HomeScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(3) { LoadingSkeletonCard(Modifier.width(176.dp)) }
+                        items(3, key = { "feat_skel_$it" }, contentType = { "skeleton" }) {
+                            LoadingSkeletonCard(Modifier.width(176.dp))
+                        }
                     }
                 } else if (featured.isNotEmpty()) {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(featured, key = { "feat_${it.id}" }) { wp ->
+                        items(featured, key = { "feat_${it.id}" }, contentType = { "wallpaper_card" }) { wp ->
                             WallpaperGridCard(
                                 wallpaper = wp,
                                 isFavorite = wp.id in favoriteIds,
                                 onClick = { onWallpaperClick(wp) },
                                 onToggleFavorite = { onToggleFavorite(wp) },
+                                thumbnailSizePx = 384,
                                 modifier = Modifier.width(182.dp),
                             )
                         }
@@ -367,20 +375,21 @@ fun HomeScreen(
 
             // Space & Science (NASA Live)
             if (spaceFeed.isNotEmpty()) {
-                item {
+                item(key = "home_space_section", contentType = "shelf") {
                     KromaSectionHeader("NASA Space Archive", "Rights-checked Images & Video Library")
                     Spacer(modifier = Modifier.height(12.dp))
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(spaceFeed, key = { "nasa_${it.id}" }) { wp ->
+                        items(spaceFeed, key = { "nasa_${it.id}" }, contentType = { "space_card" }) { wp ->
                             WallpaperGridCard(
                                 wallpaper = wp,
                                 isFavorite = wp.id in favoriteIds,
                                 onClick = { onWallpaperClick(wp) },
                                 onToggleFavorite = { onToggleFavorite(wp) },
                                 aspectRatio = 1.32f,
+                                thumbnailSizePx = 480,
                                 modifier = Modifier.width(256.dp),
                             )
                         }
@@ -389,24 +398,25 @@ fun HomeScreen(
             }
 
             // All Collections Strip
-            item {
+            item(key = "home_collections_strip", contentType = "categories") {
                 KromaSectionHeader("Collections", "Rights-verified curated themes")
                 Spacer(modifier = Modifier.height(10.dp))
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(WallpaperCategories.all, key = { it.id }) { cat ->
-                        val accent = Color(cat.accentHex)
+                    items(WallpaperCategories.all, key = { it.id }, contentType = { "category_chip" }) { cat ->
+                        val accent = remember(cat.accentHex) { Color(cat.accentHex) }
+                        val chipBorder = remember(cat.accentHex) { BorderStroke(0.8.dp, accent.copy(alpha = 0.40f)) }
                         Surface(
                             modifier = Modifier
                                 .height(48.dp)
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(CollectionChipShape)
                                 .clickable { onCategoryClick(cat) }
                                 .testTag("category_chip_${cat.id}"),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = CollectionChipShape,
                             color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-                            border = BorderStroke(0.8.dp, accent.copy(alpha = 0.40f)),
+                            border = chipBorder,
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 14.dp),
@@ -432,12 +442,16 @@ fun HomeScreen(
 
             // Latest Discoveries 2-column rows
             if (latestRows.isNotEmpty()) {
-                item {
+                item(key = "home_latest_header", contentType = "section_header") {
                     KromaSectionHeader("Latest Open Media", "Source attribution & licenses included")
                 }
                 items(
                     count = latestRows.size,
-                    key = { rowIdx -> "latest_${latestRows[rowIdx].first().id}" },
+                    key = { rowIdx ->
+                        val pair = latestRows[rowIdx]
+                        "latest_${pair[0].id}_${pair.getOrNull(1)?.id ?: ""}"
+                    },
+                    contentType = { "latest_row" },
                 ) { rowIdx ->
                     val pair = latestRows[rowIdx]
                     Row(
@@ -452,6 +466,7 @@ fun HomeScreen(
                                 isFavorite = wp.id in favoriteIds,
                                 onClick = { onWallpaperClick(wp) },
                                 onToggleFavorite = { onToggleFavorite(wp) },
+                                thumbnailSizePx = 384,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -474,7 +489,7 @@ fun HomeScreen(
                     hasRateLimit -> "Providers hit a temporary rate limit or cooldown. Tap Retry to probe them again."
                     else -> "Tap Retry to refresh Openverse, Wikimedia Commons, and NASA."
                 }
-                item {
+                item(key = "home_empty_state", contentType = "empty_state") {
                     EmptyGalleryState(
                         title = emptyTitle,
                         subtitle = emptySubtitle,

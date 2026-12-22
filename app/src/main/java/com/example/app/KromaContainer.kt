@@ -90,6 +90,22 @@ class KromaContainer(context: Context) {
         httpClient = mediaHttpClient,
         downloadDao = database.downloadDao(),
         wallpaperDao = database.wallpaperDao(),
+        protectedMediaIds = {
+            val favoriteIds = database.favoriteDao().getAll().map { it.mediaId }
+            val collectionItemIds = database.collectionDao().getAllCrossRefs().map { it.mediaId }
+            val schedulePlaylistIds = database.playlistDao().getAllSchedules()
+                .map { it.playlistId }
+                .distinct()
+            val playlistItemIds = schedulePlaylistIds.flatMap { playlistId ->
+                database.playlistDao().getById(playlistId)
+                    ?.itemIdsCsv
+                    ?.split(',')
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    .orEmpty()
+            }
+            (favoriteIds + collectionItemIds + playlistItemIds).toSet()
+        },
     )
 
     val communityRepository = CommunityRepository(
@@ -101,4 +117,5 @@ class KromaContainer(context: Context) {
     val wallpaperApplyManager = WallpaperApplyManager(appContext)
     val mediaImporter = MediaInspectorAndImporter(appContext)
     val notificationHelper = KromaNotificationHelper(appContext)
+    val messageBus = KromaMessageBus()
 }

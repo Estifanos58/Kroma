@@ -71,6 +71,8 @@ import com.example.domain.model.WallpaperTarget
 import com.example.domain.policy.CropPreset
 import com.example.domain.policy.WallpaperCropMath
 import com.example.domain.policy.WallpaperCropSpec
+import com.example.platform.media.DominantColorExtractor
+import com.example.platform.media.WallpaperPalette
 import com.example.platform.wallpaper.WallpaperApplyManager
 import com.example.ui.components.HomeLockFrameOverlay
 import com.example.ui.components.KromaGlassIconButton
@@ -96,6 +98,7 @@ fun WallpaperFitPreviewScreen(
     statusMessage: String?,
     onBack: () -> Unit,
     onConfirmApply: (WallpaperTarget, WallpaperCropSpec) -> Unit,
+    onConfirmPairedApply: ((WallpaperCropSpec) -> Unit)? = null,
     isDownloadingOriginal: Boolean = false,
     downloadError: String? = null,
     onRetryDownload: (() -> Unit)? = null,
@@ -113,6 +116,8 @@ fun WallpaperFitPreviewScreen(
     var dimAmount by remember { mutableFloatStateOf(0f) }
     var blurAmount by remember { mutableFloatStateOf(0f) }
     var showReadabilityPanel by remember { mutableStateOf(false) }
+    var showPalettePreview by remember { mutableStateOf(false) }
+    var pairedLockHomeMode by remember { mutableStateOf(false) }
 
     val localFile = remember(wallpaper.localFilePath) {
         wallpaper.localFilePath?.takeIf { File(it).exists() }?.let { File(it) }
@@ -127,29 +132,38 @@ fun WallpaperFitPreviewScreen(
         mutableFloatStateOf(wallpaper.height.coerceAtLeast(0).toFloat())
     }
 
+    var extractedPalette by remember(localFile?.absolutePath) { mutableStateOf<WallpaperPalette?>(null) }
+
     LaunchedEffect(localFile?.absolutePath) {
         if (localFile != null) {
-            val size = withContext(Dispatchers.IO) { WallpaperApplyManager.readImageSizeWithExif(localFile) }
+            val (size, palette) = withContext(Dispatchers.IO) {
+                WallpaperApplyManager.readImageSizeWithExif(localFile) to
+                    DominantColorExtractor.extractPaletteFromFile(localFile)
+            }
             if (size != null) {
                 srcWidth = size.first.toFloat()
                 srcHeight = size.second.toFloat()
             }
+            extractedPalette = palette
         }
     }
 
+    val effectivePreviewDim = if (pairedLockHomeMode && overlayMode == 1) 0.34f else dimAmount
+    val effectivePreviewBlur = if (pairedLockHomeMode && overlayMode == 1) 0.38f else blurAmount
+
     // API 24-30 software blur preview bitmap (API 31+ uses GPU Modifier.blur directly)
     var legacyBlurPreview by remember(localFile?.absolutePath) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(localFile?.absolutePath, blurAmount) {
+    LaunchedEffect(localFile?.absolutePath, effectivePreviewBlur) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return@LaunchedEffect
         val file = localFile
-        if (file == null || blurAmount <= 0.005f) {
+        if (file == null || effectivePreviewBlur <= 0.005f) {
             legacyBlurPreview = null
             return@LaunchedEffect
         }
         legacyBlurPreview = withContext(Dispatchers.IO) {
             val base = WallpaperApplyManager.decodeBoundedBitmapWithExif(file, maxDimension = 720)
                 ?: return@withContext null
-            val blurred = WallpaperApplyManager.applySoftBlur(base, blurAmount)
+            val blurred = WallpaperApplyManager.applySoftBlur(base, effectivePreviewBlur)
             if (blurred !== base) base.recycle()
             blurred
         }
@@ -289,9 +303,9 @@ fun WallpaperFitPreviewScreen(
                 ) {
                     when {
                         hasCanonicalLocalFile -> {
-                            val gpuBlurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurAmount > 0.005f) {
+                            val gpuBlurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && effectivePreviewBlur > 0.005f) {
                                 Modifier.blur(
-                                    radius = WallpaperCropMath.blurRadiusDp(blurAmount).dp,
+                                    radius = WallpaperCropMath.blurRadiusDp(effectivePreviewBlur).dp,
                                     edgeTreatment = BlurredEdgeTreatment.Rectangle,
                                 )
                             } else {
@@ -306,7 +320,7 @@ fun WallpaperFitPreviewScreen(
                                 .then(gpuBlurModifier)
 
                             val softwareBlurred = legacyBlurPreview
-                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && softwareBlurred != null && blurAmount > 0.005f) {
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && softwareBlurred != null && effectivePreviewBlur > 0.005f) {
                                 Image(
                                     bitmap = softwareBlurred.asImageBitmap(),
                                     contentDescription = wallpaper.title,
@@ -323,11 +337,11 @@ fun WallpaperFitPreviewScreen(
                             }
 
                             // Non-destructive dimming scrim matching rendered bitmap alpha exactly
-                            if (dimAmount > 0.005f) {
+                            if (effectivePreviewDim > 0.005f) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .background(Color.Black.copy(alpha = dimAmount))
+                                        .background(Color.Black.copy(alpha = effectivePreviewDim))
                                         .testTag("fit_preview_dim_scrim"),
                                 )
                             }
@@ -394,9 +408,17 @@ fun WallpaperFitPreviewScreen(
                 }
 
                 if (hasCanonicalLocalFile && overlayMode == 1) {
-                    HomeLockFrameOverlay(isLockScreen = false, showStatusBar = !controlsVisible)
+                    HomeLockFrameOverlay(
+                        isLockScreen = false,
+                        showStatusBar = !controlsVisible,
+                        palette = if (showPalettePreview) extractedPalette else null,
+                    )
                 } else if (hasCanonicalLocalFile && overlayMode == 2) {
-                    HomeLockFrameOverlay(isLockScreen = true, showStatusBar = !controlsVisible)
+                    HomeLockFrameOverlay(
+                        isLockScreen = true,
+                        showStatusBar = !controlsVisible,
+                        palette = if (showPalettePreview) extractedPalette else null,
+                    )
                 }
             }
         }
@@ -525,10 +547,32 @@ fun WallpaperFitPreviewScreen(
                     normPanY = 0f
                     dimAmount = 0f
                     blurAmount = 0f
+                    pairedLockHomeMode = false
                 },
                 onSelectOverlayMode = { overlayMode = it },
-                onSelectTarget = { target = it },
-                onConfirm = { onConfirmApply(target, currentSpec) },
+                onSelectTarget = {
+                    pairedLockHomeMode = false
+                    target = it
+                },
+                showPalettePreview = showPalettePreview,
+                hasPalette = extractedPalette != null,
+                onTogglePalettePreview = { showPalettePreview = !showPalettePreview },
+                pairedLockHomeMode = pairedLockHomeMode,
+                onTogglePairedLockHomeMode = {
+                    val next = !pairedLockHomeMode
+                    pairedLockHomeMode = next
+                    if (next) {
+                        target = WallpaperTarget.BOTH
+                        overlayMode = 1
+                    }
+                },
+                onConfirm = {
+                    if (pairedLockHomeMode && onConfirmPairedApply != null) {
+                        onConfirmPairedApply(currentSpec)
+                    } else {
+                        onConfirmApply(target, currentSpec)
+                    }
+                },
                 canConfirm = hasCanonicalLocalFile,
                 downloadError = downloadError,
             )

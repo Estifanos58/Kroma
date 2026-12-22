@@ -62,7 +62,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.data.local.toWallpaper
 import com.example.domain.model.DownloadRecord
 import com.example.domain.model.LocalMedia
@@ -73,8 +72,16 @@ import com.example.ui.components.EmptyGalleryState
 import com.example.ui.components.KromaAmbientBackdrop
 import com.example.ui.components.KromaArtworkImage
 import com.example.ui.components.WallpaperGridCard
+import com.example.ui.components.rememberResolvedArtworkModel
 import androidx.compose.foundation.background
-import java.io.File
+
+private val LibraryRowShape = RoundedCornerShape(20.dp)
+private val LibraryRowBorder = BorderStroke(0.65.dp, Color.White.copy(alpha = 0.10f))
+private val HistoryRowShape = RoundedCornerShape(16.dp)
+private val HistoryRowBorder = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.08f))
+private val RowThumbShape14 = RoundedCornerShape(14.dp)
+private val RowThumbShape12 = RoundedCornerShape(12.dp)
+private val RowThumbShape10 = RoundedCornerShape(10.dp)
 
 @Composable
 fun LibraryScreen(
@@ -98,6 +105,7 @@ fun LibraryScreen(
     onRestoreCollectionsFromUri: (Uri) -> Unit,
     onOpenAutoRotation: () -> Unit = {},
     initialTab: Int = 0,
+    showAmbientBackdrop: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val tabs = listOf("Favorites", "Imports", "Downloads", "Collections", "History")
@@ -118,7 +126,7 @@ fun LibraryScreen(
         onResult = { uri -> if (uri != null) onRestoreCollectionsFromUri(uri) },
     )
 
-    KromaAmbientBackdrop(modifier = modifier) {
+    KromaAmbientBackdrop(modifier = modifier, enabled = showAmbientBackdrop) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier
@@ -175,7 +183,7 @@ fun LibraryScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                itemsIndexed(tabs) { idx, label ->
+                itemsIndexed(tabs, key = { _, label -> label }, contentType = { _, _ -> "library_tab" }) { idx, label ->
                     val selected = tab == idx
                     Surface(
                         modifier = Modifier
@@ -232,25 +240,27 @@ fun LibraryScreen(
                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            items(localMedia, key = { it.id }) { item ->
+                            items(localMedia, key = { it.id }, contentType = { "local_media_row" }) { item ->
+                                val model = rememberResolvedArtworkModel(item.managedFilePath, item.sourceUri)
                                 Surface(
-                                    shape = RoundedCornerShape(20.dp),
+                                    shape = LibraryRowShape,
                                     color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-                                    border = BorderStroke(0.65.dp, Color.White.copy(alpha = 0.10f)),
+                                    border = LibraryRowBorder,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(20.dp))
+                                        .clip(LibraryRowShape)
                                         .clickable { onWallpaperClick(item.toWallpaper()) },
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        AsyncImage(
-                                            model = item.managedFilePath?.let { File(it) } ?: item.sourceUri,
+                                        KromaArtworkImage(
+                                            model = model,
                                             contentDescription = item.title,
                                             contentScale = ContentScale.Crop,
-                                            modifier = Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)),
+                                            targetSizePx = 192,
+                                            modifier = Modifier.size(64.dp).clip(RowThumbShape14),
                                         )
                                         Spacer(Modifier.width(12.dp))
                                         Column(Modifier.weight(1f)) {
@@ -282,19 +292,20 @@ fun LibraryScreen(
                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            items(downloads, key = { it.id }) { dl ->
+                            items(downloads, key = { it.id }, contentType = { "download_row" }) { dl ->
                                 Surface(
-                                    shape = RoundedCornerShape(20.dp),
+                                    shape = LibraryRowShape,
                                     color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-                                    border = BorderStroke(0.65.dp, Color.White.copy(alpha = 0.10f)),
+                                    border = LibraryRowBorder,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        AsyncImage(
+                                        KromaArtworkImage(
                                             model = dl.thumbnailUri,
                                             contentDescription = dl.title,
                                             contentScale = ContentScale.Crop,
-                                            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)),
+                                            targetSizePx = 168,
+                                            modifier = Modifier.size(56.dp).clip(RowThumbShape12),
                                         )
                                         Spacer(Modifier.width(12.dp))
                                         Column(Modifier.weight(1f)) {
@@ -324,7 +335,7 @@ fun LibraryScreen(
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        item {
+                        item(key = "col_create_button", contentType = "action") {
                             Button(
                                 onClick = { showCreateColDialog = true },
                                 shape = RoundedCornerShape(999.dp),
@@ -335,7 +346,7 @@ fun LibraryScreen(
                                 Text("New Private Album")
                             }
                         }
-                        item {
+                        item(key = "col_backup_actions", contentType = "action") {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                 OutlinedButton(
                                     onClick = { backupExportLauncher.launch("kroma_collections_backup.json") },
@@ -359,7 +370,7 @@ fun LibraryScreen(
                                 }
                             }
                         }
-                        item {
+                        item(key = "col_backup_note", contentType = "note") {
                             Text(
                                 text = "Metadata-only backup: exports album names, item order, and favorites. Image/video files stay on device and are not embedded.",
                                 style = MaterialTheme.typography.labelSmall,
@@ -368,21 +379,21 @@ fun LibraryScreen(
                             )
                         }
                         if (collections.isEmpty()) {
-                            item {
+                            item(key = "col_empty_state", contentType = "empty_state") {
                                 EmptyGalleryState(
                                     title = "No private collections",
                                     subtitle = "Organize wallpapers into albums. Restoring a metadata-only JSON backup merges existing data safely and skips missing media references.",
                                 )
                             }
                         } else {
-                            items(collections, key = { it.id }) { col ->
+                            items(collections, key = { it.id }, contentType = { "collection_row" }) { col ->
                                 Surface(
-                                    shape = RoundedCornerShape(20.dp),
+                                    shape = LibraryRowShape,
                                     color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-                                    border = BorderStroke(0.65.dp, Color.White.copy(alpha = 0.10f)),
+                                    border = LibraryRowBorder,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(20.dp))
+                                        .clip(LibraryRowShape)
                                         .clickable { onOpenCollection(col) }
                                         .testTag("collection_card_${col.id}"),
                                 ) {
@@ -395,15 +406,16 @@ fun LibraryScreen(
                                                 model = col.coverUri,
                                                 contentDescription = col.name,
                                                 contentScale = ContentScale.Crop,
+                                                targetSizePx = 168,
                                                 modifier = Modifier
                                                     .size(56.dp)
-                                                    .clip(RoundedCornerShape(14.dp)),
+                                                    .clip(RowThumbShape14),
                                             )
                                         } else {
                                             Box(
                                                 modifier = Modifier
                                                     .size(56.dp)
-                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .clip(RowThumbShape14)
                                                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                                                 contentAlignment = Alignment.Center,
                                             ) {
@@ -466,19 +478,27 @@ fun LibraryScreen(
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        item { Text("Recently Applied", style = MaterialTheme.typography.titleMedium) }
+                        item(key = "history_applied_header", contentType = "section_header") {
+                            Text("Recently Applied", style = MaterialTheme.typography.titleMedium)
+                        }
                         if (recentlyApplied.isEmpty()) {
-                            item { Text("Wallpapers you apply will appear here.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            item(key = "history_applied_empty", contentType = "empty_note") {
+                                Text("Wallpapers you apply will appear here.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         } else {
-                            items(recentlyApplied.take(10), key = { "app_${it.id}" }) { wp ->
+                            items(recentlyApplied.take(10), key = { "app_${it.id}" }, contentType = { "history_row" }) { wp ->
                                 HistoryRow(wp) { onWallpaperClick(wp) }
                             }
                         }
-                        item { Text("Recently Viewed", style = MaterialTheme.typography.titleMedium) }
+                        item(key = "history_viewed_header", contentType = "section_header") {
+                            Text("Recently Viewed", style = MaterialTheme.typography.titleMedium)
+                        }
                         if (recentlyViewed.isEmpty()) {
-                            item { Text("Browsed wallpapers appear here for quick offline lookup.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            item(key = "history_viewed_empty", contentType = "empty_note") {
+                                Text("Browsed wallpapers appear here for quick offline lookup.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         } else {
-                            items(recentlyViewed.take(15), key = { "view_${it.id}" }) { wp ->
+                            items(recentlyViewed.take(15), key = { "view_${it.id}" }, contentType = { "history_row" }) { wp ->
                                 HistoryRow(wp) { onWallpaperClick(wp) }
                             }
                         }
@@ -544,12 +564,13 @@ private fun WallpaperGridTab(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(items, key = { it.id }) { wp ->
+            items(items, key = { it.id }, contentType = { "wallpaper_card" }) { wp ->
                 WallpaperGridCard(
                     wallpaper = wp,
                     isFavorite = wp.id in favoriteIds,
                     onClick = { onClick(wp) },
                     onToggleFavorite = { onToggleFavorite(wp) },
+                    thumbnailSizePx = 384,
                 )
             }
         }
@@ -558,21 +579,23 @@ private fun WallpaperGridTab(
 
 @Composable
 private fun HistoryRow(wp: Wallpaper, onClick: () -> Unit) {
+    val model = rememberResolvedArtworkModel(wp.localFilePath, wp.thumbnailUri)
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = HistoryRowShape,
         color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-        border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.08f)),
+        border = HistoryRowBorder,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(HistoryRowShape)
             .clickable(onClick = onClick),
     ) {
         Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            AsyncImage(
-                model = wp.localFilePath?.let { File(it) } ?: wp.thumbnailUri,
+            KromaArtworkImage(
+                model = model,
                 contentDescription = wp.title,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.size(50.dp).clip(RoundedCornerShape(10.dp)),
+                targetSizePx = 160,
+                modifier = Modifier.size(50.dp).clip(RowThumbShape10),
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {

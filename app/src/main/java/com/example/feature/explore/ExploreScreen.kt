@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -91,6 +92,7 @@ fun ExploreScreen(
     onLoadMore: () -> Unit,
     onWallpaperClick: (Wallpaper) -> Unit,
     onToggleFavorite: (Wallpaper) -> Unit,
+    showAmbientBackdrop: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     var showFilterSheet by remember { mutableStateOf(false) }
@@ -105,7 +107,7 @@ fun ExploreScreen(
         count
     }
 
-    KromaAmbientBackdrop(modifier = modifier) {
+    KromaAmbientBackdrop(modifier = modifier, enabled = showAmbientBackdrop) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Editorial Header & Pill Search Bar
             Column(
@@ -192,26 +194,26 @@ fun ExploreScreen(
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
+                    item(key = "filter_all", contentType = "filter_pill") {
                         KromaFilterPill("All", query.mediaType == null) {
                             onQueryChange(query.copy(mediaType = null, page = 1))
                             onSearch()
                         }
                     }
-                    item {
+                    item(key = "filter_images", contentType = "filter_pill") {
                         KromaFilterPill("Images", query.mediaType == MediaType.IMAGE) {
                             onQueryChange(query.copy(mediaType = MediaType.IMAGE, page = 1))
                             onSearch()
                         }
                     }
-                    item {
+                    item(key = "filter_video", contentType = "filter_pill") {
                         KromaFilterPill("Video", query.mediaType == MediaType.VIDEO) {
                             onQueryChange(query.copy(mediaType = MediaType.VIDEO, page = 1))
                             onSearch()
                         }
                     }
                     if (query.providerFilter != null) {
-                        item {
+                        item(key = "filter_provider_${query.providerFilter}", contentType = "filter_pill") {
                             KromaFilterPill(
                                 label = query.providerFilter.replaceFirstChar { it.uppercase() } + " ×",
                                 selected = true,
@@ -221,8 +223,11 @@ fun ExploreScreen(
                             }
                         }
                     }
-                    items(DominantColorBucket.entries.size) { idx ->
-                        val bucket = DominantColorBucket.entries[idx]
+                    items(
+                        items = DominantColorBucket.entries,
+                        key = { it.key },
+                        contentType = { "color_chip" },
+                    ) { bucket ->
                         val selected = query.dominantColor.equals(bucket.key, ignoreCase = true)
                         FilterChip(
                             selected = selected,
@@ -281,10 +286,10 @@ fun ExploreScreen(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 if (isLoading && results.isEmpty()) {
-                    items(8) { LoadingSkeletonCard() }
+                    items(8, key = { "explore_skel_$it" }, contentType = { "skeleton" }) { LoadingSkeletonCard() }
                 } else if (results.isEmpty()) {
                     val hasIssues = issues.isNotEmpty()
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "explore_empty", span = { GridItemSpan(maxLineSpan) }, contentType = "empty_state") {
                         EmptyGalleryState(
                             title = when {
                                 hasIssues && issues.all { it.isNotConfigured } -> "API key required"
@@ -305,16 +310,18 @@ fun ExploreScreen(
                         )
                     }
                 } else {
-                    items(results, key = { it.id }) { wp ->
+                    val cardThumbSizePx = if (gridDensity == GridDensity.COMPACT) 280 else 384
+                    items(results, key = { it.id }, contentType = { "wallpaper_card" }) { wp ->
                         WallpaperGridCard(
                             wallpaper = wp,
                             isFavorite = wp.id in favoriteIds,
                             onClick = { onWallpaperClick(wp) },
                             onToggleFavorite = { onToggleFavorite(wp) },
+                            thumbnailSizePx = cardThumbSizePx,
                         )
                     }
                     if (hasMore) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
+                        item(key = "explore_load_more_item", span = { GridItemSpan(maxLineSpan) }, contentType = "load_more") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()

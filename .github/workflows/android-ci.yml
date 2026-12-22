@@ -62,6 +62,26 @@ jobs:
       - name: Run Android Lint (debug)
         run: ./gradlew :app:lintDebug --stacktrace
 
+      - name: Verify exported Room schemas exist
+        run: |
+          test -d app/schemas || (echo "Room schemas directory missing!" && exit 1)
+          find app/schemas -name '*.json' -print | grep -q .
+
+      - name: Compile release Kotlin sources (R8/release safety check)
+        run: ./gradlew :app:compileReleaseKotlin --stacktrace
+
+      - name: Run Detekt / ktlint (if configured in project)
+        run: |
+          if grep -qE "detekt|ktlint" build.gradle.kts app/build.gradle.kts 2>/dev/null; then
+            ./gradlew check --stacktrace
+          else
+            echo "No Detekt or ktlint Gradle plugin configured yet; Android Lint and release Kotlin compilation cover PR checks."
+          fi
+
+      - name: Assemble signed release APK with R8 check (when keystore secrets are present)
+        if: ${{ env.KEYSTORE_PATH != '' && env.KEYSTORE_PASSWORD != '' }}
+        run: ./gradlew :app:assembleRelease --stacktrace
+
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -78,4 +98,12 @@ jobs:
         with:
           name: lint-report
           path: app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+
+      - name: Upload exported Room schemas
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: room-schemas
+          path: app/schemas/
           if-no-files-found: ignore

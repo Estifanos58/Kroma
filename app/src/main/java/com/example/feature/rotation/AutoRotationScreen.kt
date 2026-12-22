@@ -3,8 +3,6 @@ package com.example.feature.rotation
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -36,13 +33,9 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Smartphone
-import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -55,7 +48,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -68,15 +60,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.model.AppliedHistoryEntry
 import com.example.domain.model.RotationInterval
 import com.example.domain.model.RotationPlaylist
 import com.example.domain.model.RotationSchedule
+import com.example.domain.model.RotationTriggerMode
 import com.example.domain.model.ScreenWallpaperState
 import com.example.domain.model.UserCollection
 import com.example.domain.model.Wallpaper
@@ -87,9 +80,7 @@ import com.example.ui.components.KromaAmbientBackdrop
 import com.example.ui.components.KromaArtworkImage
 import com.example.ui.components.KromaGlassCard
 import com.example.ui.components.KromaGlassIconButton
-import java.io.File
 import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
@@ -120,6 +111,12 @@ fun AutoRotationScreen(
     onAdvanceSlotNow: ((slotId: Int) -> Unit)? = null,
     onToggleSlotPause: ((slotId: Int) -> Unit)? = null,
     onUseCollectionForSlot: ((UserCollection, Int) -> Unit)? = null,
+    triggerMode: RotationTriggerMode = RotationTriggerMode.ALWAYS,
+    prefetchWifiCharging: Boolean = true,
+    onSelectTriggerMode: (RotationTriggerMode) -> Unit = {},
+    onSetPrefetchWifiCharging: (Boolean) -> Unit = {},
+    appliedHistory: List<AppliedHistoryEntry> = emptyList(),
+    onUndoSlot: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onBack)
@@ -242,7 +239,7 @@ fun AutoRotationScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
             // Top App Bar
-            item {
+            item(key = "auto_rotation_header", contentType = "header") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -275,7 +272,7 @@ fun AutoRotationScreen(
 
             // Separate Screen Status Cards (Home & Lock)
             if (sideBySide) {
-                item(key = "dual_status_cards") {
+                item(key = "dual_status_cards", contentType = "status_cards") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -329,7 +326,7 @@ fun AutoRotationScreen(
                     }
                 }
             } else {
-                item(key = "home_status_card") {
+                item(key = "home_status_card", contentType = "status_card") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -359,7 +356,7 @@ fun AutoRotationScreen(
                         )
                     }
                 }
-                item(key = "lock_status_card") {
+                item(key = "lock_status_card", contentType = "status_card") {
                     ScreenStatusCard(
                         prefix = "lock",
                         title = "Lock Screen",
@@ -387,7 +384,7 @@ fun AutoRotationScreen(
 
             // Missing playlist warning
             if (schedulePlaylistMissing) {
-                item {
+                item(key = "auto_rotation_missing_warning", contentType = "warning") {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -417,7 +414,7 @@ fun AutoRotationScreen(
             }
 
             // Card 1: Simplified Schedule & Timing for Selected Screen
-            item {
+            item(key = "auto_rotation_schedule_card", contentType = "schedule_card") {
                 KromaGlassCard {
                     Text(
                         text = "$activeSlotLabel Schedule",
@@ -516,7 +513,7 @@ fun AutoRotationScreen(
             }
 
             // Card 2: Source Playlist & Collection
-            item {
+            item(key = "auto_rotation_source_card", contentType = "source_card") {
                 KromaGlassCard {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -562,7 +559,7 @@ fun AutoRotationScreen(
 
                     if (visiblePlaylists.isNotEmpty()) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(visiblePlaylists, key = { it.id }) { pl ->
+                            items(visiblePlaylists, key = { it.id }, contentType = { "playlist_chip" }) { pl ->
                                 val selected = pl.id == (currentPlaylist?.id ?: selectedPlaylistId)
                                 FilterChip(
                                     selected = selected,
@@ -603,7 +600,7 @@ fun AutoRotationScreen(
                             color = MaterialTheme.colorScheme.primary,
                         )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(collections, key = { "col_src_${it.id}" }) { col ->
+                            items(collections, key = { "col_src_${it.id}" }, contentType = { "collection_chip" }) { col ->
                                 val colPlaylistId = RotationScheduler.slotPlaylistId("col_${col.id}", activeSlotId)
                                 val selected = linkedCollectionId == col.id
                                 FilterChip(
@@ -697,6 +694,7 @@ fun AutoRotationScreen(
                                                 model = thumbModel,
                                                 contentDescription = wp.title,
                                                 contentScale = ContentScale.Crop,
+                                                targetSizePx = 160,
                                                 modifier = Modifier
                                                     .size(42.dp)
                                                     .clip(RoundedCornerShape(8.dp)),
@@ -742,7 +740,7 @@ fun AutoRotationScreen(
             }
 
             // Card 3: Filters & Device Constraints
-            item {
+            item(key = "auto_rotation_filters_card", contentType = "filters_card") {
                 KromaGlassCard {
                     Text(
                         text = "Filters & Conditions",
@@ -824,8 +822,37 @@ fun AutoRotationScreen(
                 }
             }
 
+            // Smart Triggers & Pre-Fetch
+            item(key = "auto_rotation_smart_triggers", contentType = "smart_triggers") {
+                SmartRotationTriggersCard(
+                    triggerMode = triggerMode,
+                    prefetchWifiCharging = prefetchWifiCharging,
+                    onSelectTriggerMode = onSelectTriggerMode,
+                    onSetPrefetchWifiCharging = onSetPrefetchWifiCharging,
+                )
+            }
+
+            // Recent History & One-Tap Undo
+            item(key = "auto_rotation_history_undo", contentType = "history_undo") {
+                val slotHistoryCount = appliedHistory.count {
+                    it.target == slotDefaultTarget || it.target == WallpaperTarget.BOTH
+                }
+                RotationHistoryUndoCard(
+                    history = appliedHistory,
+                    wallpapersById = allById,
+                    activeSlotLabel = activeSlotShort,
+                    canUndo = slotHistoryCount >= 2,
+                    onUndo = { onUndoSlot(activeSlotId) },
+                )
+            }
+
+            // OEM Battery Optimization Health Card
+            item(key = "auto_rotation_battery_health", contentType = "battery_health") {
+                BatteryHealthCard()
+            }
+
             // Primary Save Button
-            item {
+            item(key = "auto_rotation_save_button_item", contentType = "save_button") {
                 Button(
                     onClick = {
                         val effectiveIds = orderedIds.filter { itemId ->
@@ -982,330 +1009,5 @@ fun AutoRotationScreen(
             },
             dismissButton = { TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") } },
         )
-    }
-}
-
-@Composable
-private fun ScreenStatusCard(
-    prefix: String,
-    title: String,
-    icon: ImageVector,
-    selected: Boolean,
-    schedule: RotationSchedule?,
-    currentWallpaper: Wallpaper?,
-    currentWallpaperId: String?,
-    lastSetAtMs: Long?,
-    playlistTitle: String?,
-    nowMs: Long,
-    fmt: SimpleDateFormat,
-    cardTestTag: String,
-    onSelect: () -> Unit,
-    onRotateNow: () -> Unit,
-    onTogglePause: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val isActive = schedule != null && schedule.enabled && !schedule.paused
-    val isPaused = schedule != null && schedule.enabled && schedule.paused
-    val statusLabel = when {
-        isPaused -> "Paused"
-        isActive -> "Active · ${schedule.interval.label}"
-        else -> "Off"
-    }
-    val statusColor = when {
-        isPaused -> MaterialTheme.colorScheme.tertiary
-        isActive -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val nextRunMs = if (isActive) {
-        schedule.nextApproximateRunAt
-            ?: RotationLogic.calculateNextRunAt(
-                nowMs = nowMs,
-                interval = schedule.interval,
-                windowStartHour = schedule.scheduleWindowStartHour,
-                windowEndHour = schedule.scheduleWindowEndHour,
-            )
-    } else null
-
-    val elapsedText = RotationLogic.formatElapsedDuration(lastSetAtMs, nowMs)
-    val nextRotationText = when {
-        isPaused -> "Paused"
-        nextRunMs != null -> "${RotationLogic.formatRemainingDuration(nextRunMs, nowMs)} (${fmt.format(Date(nextRunMs))})"
-        else -> "Rotation off"
-    }
-    val wallpaperName = currentWallpaper?.title
-        ?: currentWallpaperId?.let { "Saved wallpaper" }
-        ?: "No wallpaper tracked yet"
-
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f)
-        },
-        border = BorderStroke(
-            width = if (selected) 1.4.dp else 0.75.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.12f),
-        ),
-        modifier = modifier.testTag("${prefix}_status_card"),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            // Clickable Card Header to select screen for configuration
-            Surface(
-                onClick = onSelect,
-                shape = RoundedCornerShape(14.dp),
-                color = if (selected) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                } else {
-                    Color.Transparent
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag(cardTestTag),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(statusColor.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = statusColor,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(statusColor),
-                                )
-                                Text(
-                                    text = statusLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = statusColor,
-                                )
-                            }
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                    ) {
-                        Text(
-                            text = if (selected) "Editing" else "Edit",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-            }
-
-            // Current Wallpaper Preview + Metadata
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                val previewModel = remember(currentWallpaper?.id, currentWallpaper?.localFilePath, currentWallpaper?.thumbnailUri, currentWallpaper?.previewUri) {
-                    currentWallpaper?.let { wp ->
-                        wp.localFilePath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
-                            ?: wp.thumbnailUri.takeIf { it.isNotBlank() }
-                            ?: wp.previewUri.takeIf { it.isNotBlank() }
-                    }
-                }
-                if (previewModel != null) {
-                    KromaArtworkImage(
-                        model = previewModel,
-                        contentDescription = "$title current wallpaper: $wallpaperName",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(width = 52.dp, height = 74.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .testTag("${prefix}_wallpaper_preview"),
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 52.dp, height = 74.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f))
-                            .testTag("${prefix}_wallpaper_preview"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Wallpaper,
-                            contentDescription = "$title has no tracked wallpaper yet",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Text(
-                        text = wallpaperName,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("${prefix}_wallpaper_title"),
-                    )
-                    if (!playlistTitle.isNullOrBlank()) {
-                        Text(
-                            text = "Playlist: $playlistTitle",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Text(
-                        text = "Last set: $elapsedText",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("${prefix}_elapsed_time"),
-                    )
-                    Text(
-                        text = "Next: $nextRotationText",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("${prefix}_next_rotation"),
-                    )
-                    schedule?.configuredAt?.takeIf { schedule.enabled }?.let { setMs ->
-                        Text(
-                            text = "Counting from: ${fmt.format(Date(setMs))}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("${prefix}_counting_from"),
-                        )
-                    }
-                }
-            }
-
-            // Quick Actions per Screen
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onRotateNow,
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("${prefix}_rotate_now_button"),
-                ) {
-                    Icon(Icons.Rounded.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Rotate ${if (prefix == "lock") "Lock" else "Home"}", maxLines = 1)
-                }
-                if (schedule?.enabled == true) {
-                    OutlinedButton(
-                        onClick = onTogglePause,
-                        shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("${prefix}_pause_button"),
-                    ) {
-                        Icon(
-                            imageVector = if (schedule.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (schedule.paused) "Resume" else "Pause", maxLines = 1)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HourStepper(
-    label: String,
-    valueText: String,
-    onDecrement: () -> Unit,
-    onIncrement: () -> Unit,
-    decTag: String,
-    incTag: String,
-) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onDecrement, modifier = Modifier.testTag(decTag)) {
-                Icon(Icons.Rounded.Remove, contentDescription = "Decrease $label hour")
-            }
-            Text(valueText, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-            IconButton(onClick = onIncrement, modifier = Modifier.testTag(incTag)) {
-                Icon(Icons.Rounded.Add, contentDescription = "Increase $label hour")
-            }
-        }
-    }
-}
-
-@Composable
-private fun RotationSwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    testTag: String,
-    onChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onChange(!checked) }
-            .padding(vertical = 3.dp)
-            .testTag(testTag),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Switch(checked = checked, onCheckedChange = onChange)
     }
 }

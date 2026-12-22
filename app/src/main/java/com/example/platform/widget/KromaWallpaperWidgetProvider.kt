@@ -60,9 +60,17 @@ class KromaWallpaperWidgetProvider : AppWidgetProvider() {
         const val ACTION_NEXT = "com.aistudio.kroma.vqnzxk.WIDGET_NEXT"
 
         fun requestRefresh(context: Context, title: String?, imagePath: String?) {
-            val manager = AppWidgetManager.getInstance(context)
-            val ids = manager.getAppWidgetIds(ComponentName(context, KromaWallpaperWidgetProvider::class.java))
-            ids.forEach { id -> updateSingleWidget(context, manager, id, title, imagePath) }
+            val appCtx = context.applicationContext
+            val manager = AppWidgetManager.getInstance(appCtx)
+            val ids = manager.getAppWidgetIds(ComponentName(appCtx, KromaWallpaperWidgetProvider::class.java))
+            ids.forEach { id -> updateSingleWidget(appCtx, manager, id, title, imagePath) }
+            Thread {
+                runCatching {
+                    runBlocking {
+                        KromaGlanceWidget.updateAll(appCtx, title, imagePath)
+                    }
+                }
+            }.start()
         }
 
         private fun updateSingleWidget(

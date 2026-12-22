@@ -41,8 +41,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,6 +71,7 @@ import com.example.ui.components.KromaArtworkImage
 import com.example.ui.components.SourcePill
 import kotlin.math.absoluteValue
 
+@Immutable
 data class MoodShelfItem(
     val id: String,
     val title: String,
@@ -159,8 +165,16 @@ internal fun EditorialHeroCarousel(
     if (slides.isEmpty()) return
     val pagerState = rememberPagerState(pageCount = { slides.size })
 
-    LaunchedEffect(pagerState.currentPage, slides) {
-        slides.getOrNull(pagerState.currentPage)?.let(onActiveSlideChanged)
+    val activePage by remember(pagerState) {
+        derivedStateOf { pagerState.currentPage }
+    }
+
+    LaunchedEffect(pagerState, slides) {
+        snapshotFlow { pagerState.currentPage }
+            .distinctUntilChanged()
+            .collect { page ->
+                slides.getOrNull(page)?.let(onActiveSlideChanged)
+            }
     }
 
     Column(
@@ -171,14 +185,12 @@ internal fun EditorialHeroCarousel(
             state = pagerState,
             contentPadding = PaddingValues(horizontal = 16.dp),
             pageSpacing = 12.dp,
+            beyondViewportPageCount = 1,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("home_hero_carousel"),
         ) { page ->
             val wallpaper = slides[page]
-            val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
-                .absoluteValue
-                .coerceIn(0f, 1f)
             val badgeLabel = heroSlideBadges.getOrElse(page) { "Featured" }
 
             HeroCarouselSlide(
@@ -188,6 +200,9 @@ internal fun EditorialHeroCarousel(
                 onClick = { onWallpaperClick(wallpaper) },
                 onPreviewAndSet = { onPreviewAndSet(wallpaper) },
                 modifier = Modifier.graphicsLayer {
+                    val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+                        .absoluteValue
+                        .coerceIn(0f, 1f)
                     val scale = lerp(1f, 0.94f, pageOffset)
                     scaleX = scale
                     scaleY = scale
@@ -203,7 +218,7 @@ internal fun EditorialHeroCarousel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 repeat(slides.size) { idx ->
-                    val active = pagerState.currentPage == idx
+                    val active = activePage == idx
                     val width by animateDpAsState(
                         targetValue = if (active) 22.dp else 6.dp,
                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -241,8 +256,26 @@ private fun HeroCarouselSlide(
     onPreviewAndSet: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(28.dp)
-    val context = LocalContext.current
+    val shape = remember { RoundedCornerShape(28.dp) }
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val borderBrush = remember(primaryColor, isPrimaryDaily) {
+        Brush.verticalGradient(
+            listOf(
+                primaryColor.copy(alpha = if (isPrimaryDaily) 0.50f else 0.24f),
+                Color.White.copy(alpha = 0.12f),
+            ),
+        )
+    }
+    val heroScrimBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.Black.copy(alpha = 0.22f),
+                Color.Transparent,
+                Color.Black.copy(alpha = 0.52f),
+                Color.Black.copy(alpha = 0.94f),
+            ),
+        )
+    }
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -252,37 +285,21 @@ private fun HeroCarouselSlide(
             .testTag(if (isPrimaryDaily) "daily_wallpaper_hero" else "hero_slide_${wallpaper.id}"),
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(
-            0.9.dp,
-            Brush.verticalGradient(
-                listOf(
-                    MaterialTheme.colorScheme.primary.copy(alpha = if (isPrimaryDaily) 0.50f else 0.24f),
-                    Color.White.copy(alpha = 0.12f),
-                ),
-            ),
-        ),
+        border = BorderStroke(0.9.dp, borderBrush),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             KromaArtworkImage(
                 model = wallpaper.previewUri,
                 contentDescription = wallpaper.title,
                 contentScale = ContentScale.Crop,
-                crossfadeMs = 320,
+                crossfadeMs = 0,
+                targetSizePx = 1080,
                 modifier = Modifier.fillMaxSize(),
             )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.22f),
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.52f),
-                                Color.Black.copy(alpha = 0.94f),
-                            ),
-                        ),
-                    ),
+                    .background(heroScrimBrush),
             )
             Row(
                 modifier = Modifier
@@ -367,9 +384,14 @@ internal fun MoodShelfRow(
         contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        items(kromaMoodShelves, key = { it.id }) { mood ->
+        items(kromaMoodShelves, key = { it.id }, contentType = { "mood_card" }) { mood ->
             val accent = Color(mood.accentColor)
-            val shape = RoundedCornerShape(22.dp)
+            val shape = remember { RoundedCornerShape(22.dp) }
+            val gradientBrush = remember(mood.id) {
+                Brush.linearGradient(
+                    colors = listOf(Color(mood.startColor), Color(mood.endColor)),
+                )
+            }
             Surface(
                 modifier = Modifier
                     .width(164.dp)
@@ -386,11 +408,7 @@ internal fun MoodShelfRow(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(Color(mood.startColor), Color(mood.endColor)),
-                            ),
-                        )
+                        .background(gradientBrush)
                         .padding(14.dp),
                 ) {
                     Box(
@@ -444,9 +462,14 @@ internal fun ColorPaletteShelfRow(
         contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        items(DominantColorBucket.entries, key = { it.key }) { bucket ->
+        items(DominantColorBucket.entries, key = { it.key }, contentType = { "color_card" }) { bucket ->
             val swatch = Color(bucket.swatchHex)
-            val shape = RoundedCornerShape(18.dp)
+            val shape = remember { RoundedCornerShape(18.dp) }
+            val swatchBrush = remember(bucket.key) {
+                Brush.horizontalGradient(
+                    listOf(swatch.copy(alpha = 0.16f), Color.Transparent),
+                )
+            }
             Surface(
                 modifier = Modifier
                     .width(126.dp)
@@ -461,11 +484,7 @@ internal fun ColorPaletteShelfRow(
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(swatch.copy(alpha = 0.16f), Color.Transparent),
-                            ),
-                        )
+                        .background(swatchBrush)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),

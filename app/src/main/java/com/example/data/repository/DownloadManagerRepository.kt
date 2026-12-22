@@ -20,6 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -34,6 +35,8 @@ class DownloadManagerRepository(
     private val httpClient: OkHttpClient,
     private val downloadDao: DownloadDao,
     private val wallpaperDao: WallpaperDao,
+    private val maxCacheBytes: Long = DEFAULT_MAX_CACHE_BYTES,
+    private val protectedMediaIds: suspend () -> Set<String> = { emptySet() },
 ) {
     private val activeJobs = ConcurrentHashMap<String, Job>()
 
@@ -258,6 +261,7 @@ class DownloadManagerRepository(
                         errorCode = null,
                     ),
                 )
+                enforceLruCacheCap(excludedMediaId = wallpaper.id)
                 onCompleted?.invoke(finalDestFile)
                 Result.success(finalDestFile)
             }
@@ -312,5 +316,37 @@ class DownloadManagerRepository(
             wallpaperDao.updateLocalPath(record.mediaId, null)
         }
         downloadDao.deleteById(record.id)
+    }
+
+    /**
+     * Evicts oldest unprotected COMPLETED downloads when total managed download cache exceeds [maxCacheBytes].
+     */
+    suspend fun enforceLruCacheCap(excludedMediaId: String? = null): Int = withContext(Dispatchers.IO) {
+        if (maxCacheBytes <= 0L) return@withContext 0
+        val completed = downloadDao.observeAll().first()
+            .filter { it.state == DownloadState.COMPLETED.name }
+            .sortedBy { it.completedAt ?: it.startedAt }
+        var totalBytes = completed.sumOf { rec ->
+            val f = File(rec.destinationPath)
+            if (f.exists()) f.length() else rec.downloadedBytes.coerceAtLeast(0L)
+        }
+        if (totalBytes <= maxCacheBytes) return@withContext 0
+
+        val protectedIds = runCatching { protectedMediaIds() }.getOrDefault(emptySet())
+        var evicted = 0
+        for (entry in completed) {
+            if (totalBytes <= maxCacheBytes) break
+            if (entry.mediaId == excludedMediaId || entry.mediaId in protectedIds) continue
+            val file = File(entry.destinationPath)
+            val entryBytes = if (file.exists()) file.length() else entry.downloadedBytes.coerceAtLeast(0L)
+            removeDownload(entry.toDomain(), deleteFile = true)
+            totalBytes = (totalBytes - entryBytes).coerceAtLeast(0L)
+            evicted++
+        }
+        evicted
+    }
+
+    companion object {
+        const val DEFAULT_MAX_CACHE_BYTES: Long = 500L * 1024L * 1024L // 500 MB
     }
 }

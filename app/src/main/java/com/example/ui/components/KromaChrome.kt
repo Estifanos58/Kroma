@@ -1,12 +1,10 @@
 package com.example.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,17 +35,23 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -65,12 +69,19 @@ data class FloatingNavItem(
 fun KromaAmbientBackdrop(
     modifier: Modifier = Modifier,
     accentColor: Color = MaterialTheme.colorScheme.primary,
+    enabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
+    if (!enabled) {
+        Box(modifier = modifier.fillMaxSize()) {
+            content()
+        }
+        return
+    }
     val bg = MaterialTheme.colorScheme.background
     val primaryGlow by animateColorAsState(
         targetValue = accentColor,
-        animationSpec = tween(durationMillis = 480),
+        animationSpec = tween(durationMillis = 260),
         label = "ambient_primary_glow",
     )
     val violet = MaterialTheme.colorScheme.secondary
@@ -78,25 +89,25 @@ fun KromaAmbientBackdrop(
         modifier = modifier
             .fillMaxSize()
             .background(bg)
-            .drawBehind {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(primaryGlow.copy(alpha = 0.14f), Color.Transparent),
-                        center = Offset(size.width * 0.15f, size.height * 0.04f),
-                        radius = size.width * 0.90f,
-                    ),
-                    radius = size.width * 0.90f,
-                    center = Offset(size.width * 0.15f, size.height * 0.04f),
+            .drawWithCache {
+                val primaryCenter = Offset(size.width * 0.15f, size.height * 0.04f)
+                val primaryRadius = size.width * 0.90f
+                val primaryBrush = Brush.radialGradient(
+                    colors = listOf(primaryGlow.copy(alpha = 0.14f), Color.Transparent),
+                    center = primaryCenter,
+                    radius = primaryRadius,
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(violet.copy(alpha = 0.09f), Color.Transparent),
-                        center = Offset(size.width * 0.92f, size.height * 0.18f),
-                        radius = size.width * 0.72f,
-                    ),
-                    radius = size.width * 0.72f,
-                    center = Offset(size.width * 0.92f, size.height * 0.18f),
+                val violetCenter = Offset(size.width * 0.92f, size.height * 0.18f)
+                val violetRadius = size.width * 0.72f
+                val violetBrush = Brush.radialGradient(
+                    colors = listOf(violet.copy(alpha = 0.09f), Color.Transparent),
+                    center = violetCenter,
+                    radius = violetRadius,
                 )
+                onDrawBehind {
+                    drawCircle(brush = primaryBrush, radius = primaryRadius, center = primaryCenter)
+                    drawCircle(brush = violetBrush, radius = violetRadius, center = violetCenter)
+                }
             },
     ) {
         content()
@@ -114,19 +125,22 @@ fun KromaGlassCard(
     contentPadding: Dp = 16.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val borderBrush = Brush.verticalGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.12f),
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-        ),
-    )
+    val outlineColor = MaterialTheme.colorScheme.outlineVariant
+    val borderBrush = remember(outlineColor) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.12f),
+                outlineColor.copy(alpha = 0.4f),
+            ),
+        )
+    }
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .border(0.75.dp, borderBrush, shape),
         shape = shape,
         color = containerColor,
-        tonalElevation = 2.dp,
+        tonalElevation = 0.dp,
     ) {
         Column(
             modifier = Modifier.padding(contentPadding),
@@ -169,8 +183,14 @@ fun KromaGlassIconButton(
     }
 }
 
+private val NavPillSpringSpec = spring<Float>(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = 750f,
+)
+
 /**
- * Sleek floating pill bottom navigation bar with spring active state and full inset handling.
+ * Sleek floating pill bottom navigation bar with a single GPU-drawn sliding indicator,
+ * equal-width slots (zero relayout on switch), and full inset handling.
  */
 @Composable
 fun KromaFloatingNavBar(
@@ -179,6 +199,27 @@ fun KromaFloatingNavBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+    val pillShape = remember { RoundedCornerShape(999.dp) }
+    val activePillFill = remember(primaryColor) { primaryColor.copy(alpha = 0.18f) }
+    val borderBrush = remember(primaryColor) {
+        Brush.horizontalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.14f),
+                primaryColor.copy(alpha = 0.24f),
+                Color.White.copy(alpha = 0.10f),
+            ),
+        )
+    }
+    val indicatorPosition = remember { Animatable(selectedIndex.toFloat()) }
+    LaunchedEffect(selectedIndex) {
+        indicatorPosition.animateTo(
+            targetValue = selectedIndex.toFloat(),
+            animationSpec = NavPillSpringSpec,
+        )
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -187,89 +228,69 @@ fun KromaFloatingNavBar(
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-            tonalElevation = 8.dp,
-            shadowElevation = 14.dp,
-            border = BorderStroke(
-                0.75.dp,
-                Brush.horizontalGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.14f),
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                        Color.White.copy(alpha = 0.10f),
-                    ),
-                ),
-            ),
+            shape = pillShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            border = BorderStroke(0.75.dp, borderBrush),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .drawBehind {
+                        val count = items.size.coerceAtLeast(1)
+                        val slotWidth = size.width / count
+                        val insetX = 2.dp.toPx()
+                        val pillWidth = (slotWidth - insetX * 2f).coerceAtLeast(0f)
+                        val leftX = indicatorPosition.value * slotWidth + insetX
+                        drawRoundRect(
+                            color = activePillFill,
+                            topLeft = Offset(leftX, 0f),
+                            size = Size(pillWidth, size.height),
+                            cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
+                        )
+                    },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 items.forEachIndexed { idx, item ->
                     val selected = selectedIndex == idx
-                    val pillColor by animateColorAsState(
-                        targetValue = if (selected) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                        } else {
-                            Color.Transparent
-                        },
-                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                        label = "nav_pill_$idx",
-                    )
-                    val contentColor by animateColorAsState(
-                        targetValue = if (selected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                        label = "nav_color_$idx",
-                    )
+                    val contentColor = if (selected) primaryColor else onSurfaceVariant
+                    val interactionSource = remember(idx) { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
-                            .weight(if (selected) 1.35f else 1f)
+                            .weight(1f)
                             .height(48.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(pillColor)
+                            .clip(pillShape)
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = ripple(color = MaterialTheme.colorScheme.primary),
+                                interactionSource = interactionSource,
+                                indication = ripple(color = primaryColor),
                                 onClick = { onSelect(idx) },
                             )
                             .testTag(item.tag),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.padding(horizontal = 8.dp),
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
                         ) {
                             Icon(
                                 imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
                                 contentDescription = item.label,
                                 tint = contentColor,
-                                modifier = Modifier.size(21.dp),
+                                modifier = Modifier.size(20.dp),
                             )
-                            AnimatedVisibility(
-                                visible = selected,
-                                enter = fadeIn(spring(stiffness = Spring.StiffnessMedium)),
-                                exit = fadeOut(tween(120)),
-                            ) {
-                                Row {
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = item.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = contentColor,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
+                            Text(
+                                text = item.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = contentColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip,
+                            )
                         }
                     }
                 }

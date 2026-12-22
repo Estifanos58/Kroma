@@ -144,7 +144,7 @@ fun CommunityScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                itemsIndexed(tabs) { idx, label ->
+                itemsIndexed(tabs, key = { _, label -> label }, contentType = { _, _ -> "community_tab" }) { idx, label ->
                     FilterChip(
                         selected = selectedTab == idx,
                         onClick = { selectedTab = idx },
@@ -158,7 +158,7 @@ fun CommunityScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                item {
+                item(key = "community_status_card", contentType = "status_card") {
                     KromaGlassCard {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Rounded.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -182,7 +182,7 @@ fun CommunityScreen(
                 when (tabs.getOrNull(selectedTab)) {
                     "Feed" -> {
                         if (visibleFeed.isEmpty()) {
-                            item {
+                            item(key = "community_feed_empty", contentType = "empty_note") {
                                 Text(
                                     if (isBackendConfigured) {
                                         "No approved public community posts yet. Pending items remain hidden until reviewed."
@@ -194,7 +194,7 @@ fun CommunityScreen(
                                 )
                             }
                         } else {
-                            items(visibleFeed, key = { it.id }) { post ->
+                            items(visibleFeed, key = { it.id }, contentType = { "community_post" }) { post ->
                                 CommunityPostCard(
                                     post = post,
                                     showStatus = false,
@@ -212,7 +212,7 @@ fun CommunityScreen(
                     }
 
                     "Publish" -> {
-                        item {
+                        item(key = "community_publish_auth", contentType = "auth_card") {
                             CommunityAuthCard(
                                 authState = authState,
                                 isBackendConfigured = isBackendConfigured,
@@ -222,7 +222,7 @@ fun CommunityScreen(
                                 onSignOut = onSignOut,
                             )
                         }
-                        item {
+                        item(key = "community_publish_form", contentType = "publish_form") {
                             KromaGlassCard {
                                 Text("Publish a Wallpaper", style = MaterialTheme.typography.titleMedium)
                                 OutlinedTextField(
@@ -275,13 +275,15 @@ fun CommunityScreen(
 
                     "My Uploads" -> {
                         if (!authState.isSignedIn) {
-                            item {
+                            item(key = "community_uploads_auth", contentType = "auth_card") {
                                 CommunityAuthCard(authState, isBackendConfigured, isAuthBusy, onSignIn, onSignUp, onSignOut)
                             }
                         } else if (myUploads.isEmpty()) {
-                            item { Text("You have not submitted any community uploads yet.", style = MaterialTheme.typography.bodySmall) }
+                            item(key = "community_uploads_empty", contentType = "empty_note") {
+                                Text("You have not submitted any community uploads yet.", style = MaterialTheme.typography.bodySmall)
+                            }
                         } else {
-                            items(myUploads, key = { it.id }) { post ->
+                            items(myUploads, key = { it.id }, contentType = { "community_post" }) { post ->
                                 CommunityPostCard(
                                     post = post,
                                     showStatus = true,
@@ -299,11 +301,15 @@ fun CommunityScreen(
                     }
 
                     "Safety" -> {
-                        item { Text("Blocked Users (${blockedUsers.size})", style = MaterialTheme.typography.titleMedium) }
+                        item(key = "community_blocked_header", contentType = "section_header") {
+                            Text("Blocked Users (${blockedUsers.size})", style = MaterialTheme.typography.titleMedium)
+                        }
                         if (blockedUsers.isEmpty()) {
-                            item { Text("No blocked accounts.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            item(key = "community_blocked_empty", contentType = "empty_note") {
+                                Text("No blocked accounts.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         } else {
-                            items(blockedUsers, key = { it.userId }) { user ->
+                            items(blockedUsers, key = { it.userId }, contentType = { "blocked_user_row" }) { user ->
                                 KromaGlassCard(contentPadding = 12.dp) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Rounded.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error)
@@ -314,11 +320,15 @@ fun CommunityScreen(
                                 }
                             }
                         }
-                        item { Text("My Reports & Moderation Log (${reports.size})", style = MaterialTheme.typography.titleMedium) }
+                        item(key = "community_reports_header", contentType = "section_header") {
+                            Text("My Reports & Moderation Log (${reports.size})", style = MaterialTheme.typography.titleMedium)
+                        }
                         if (reports.isEmpty()) {
-                            item { Text("Submitted reports appear here with status tracking.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            item(key = "community_reports_empty", contentType = "empty_note") {
+                                Text("Submitted reports appear here with status tracking.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         } else {
-                            items(reports, key = { it.id }) { rep ->
+                            items(reports, key = { it.id }, contentType = { "report_row" }) { rep ->
                                 KromaGlassCard(contentPadding = 12.dp) {
                                     Text("${rep.reason} · ${rep.status}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                                     Text("Target: ${rep.targetId}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -330,9 +340,11 @@ fun CommunityScreen(
 
                     "Mod Queue" -> {
                         if (moderationQueue.isEmpty()) {
-                            item { Text("Moderation queue is clear.", style = MaterialTheme.typography.bodySmall) }
+                            item(key = "community_mod_empty", contentType = "empty_note") {
+                                Text("Moderation queue is clear.", style = MaterialTheme.typography.bodySmall)
+                            }
                         } else {
-                            items(moderationQueue, key = { it.id }) { post ->
+                            items(moderationQueue, key = { it.id }, contentType = { "community_post" }) { post ->
                                 CommunityPostCard(
                                     post = post,
                                     showStatus = true,

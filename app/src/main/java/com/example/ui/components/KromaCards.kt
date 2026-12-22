@@ -1,20 +1,15 @@
 package com.example.ui.components
 
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,7 +47,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -63,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.R
 import com.example.domain.model.MediaType
 import com.example.domain.model.SourceBadge
@@ -79,11 +74,20 @@ fun rememberResolvedArtworkModel(
     localFilePath: String?,
     fallbackUri: String?,
 ): Any? = remember(localFilePath, fallbackUri) {
-    localFilePath?.takeIf { it.isNotBlank() }?.let { path ->
-        val file = File(path)
-        if (file.exists()) file else null
-    } ?: fallbackUri?.takeIf { it.isNotBlank() }
+    localFilePath?.takeIf { it.isNotBlank() }?.let(::File)
+        ?: fallbackUri?.takeIf { it.isNotBlank() }
 }
+
+private val CardCornerShape = RoundedCornerShape(22.dp)
+private val CardBadgeShape = RoundedCornerShape(999.dp)
+private val CardHairlineBorder = BorderStroke(0.75.dp, Color(0x1FFFFFFF))
+private val CardScrimBrush = Brush.verticalGradient(
+    colors = listOf(
+        Color.Transparent,
+        Color(0x73000000),
+        Color(0xE6000000),
+    ),
+)
 
 @Composable
 fun WallpaperGridCard(
@@ -93,188 +97,140 @@ fun WallpaperGridCard(
     onToggleFavorite: () -> Unit,
     modifier: Modifier = Modifier,
     aspectRatio: Float = 0.68f,
+    thumbnailSizePx: Int = 384,
 ) {
     val model = rememberResolvedArtworkModel(wallpaper.localFilePath, wallpaper.thumbnailUri)
     val isAmoled = remember(wallpaper.id, wallpaper.categoryIds, wallpaper.dominantColor, wallpaper.title) {
         RotationLogic.isAmoledCandidate(wallpaper)
     }
-    val shape = remember { RoundedCornerShape(22.dp) }
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val cardScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.965f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
-        label = "card_press_scale",
-    )
-    val favScale by animateFloatAsState(
-        targetValue = if (isFavorite) 1.12f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "card_fav_scale",
-    )
 
-    Surface(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(aspectRatio)
-            .graphicsLayer {
-                scaleX = cardScale
-                scaleY = cardScale
-            }
-            .clip(shape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = ripple(color = MaterialTheme.colorScheme.primary),
-                onClick = onClick,
-            )
+            .clip(CardCornerShape)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(CardHairlineBorder, CardCornerShape)
+            .clickable(onClick = onClick)
             .testTag("wallpaper_card_${wallpaper.providerId}"),
-        shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(
-            0.75.dp,
-            Brush.verticalGradient(
-                listOf(
-                    Color.White.copy(alpha = 0.16f),
-                    Color.White.copy(alpha = 0.05f),
-                ),
-            ),
-        ),
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            KromaArtworkImage(
-                model = model,
-                contentDescription = wallpaper.title,
-                modifier = Modifier.fillMaxSize(),
-                crossfadeMs = 280,
-            )
+        KromaArtworkImage(
+            model = model,
+            contentDescription = wallpaper.title,
+            modifier = Modifier.fillMaxSize(),
+            crossfadeMs = 0,
+            targetSizePx = thumbnailSizePx,
+        )
 
-            // Bottom editorial legibility scrim
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(104.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.45f),
-                                Color.Black.copy(alpha = 0.90f),
-                            ),
-                        ),
-                    ),
-            )
+        // Bottom editorial legibility scrim (cached top-level brush, zero alloc)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(104.dp)
+                .align(Alignment.BottomCenter)
+                .background(CardScrimBrush),
+        )
 
-            // Top-left status badges
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (wallpaper.mediaType == MediaType.VIDEO) {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.72f),
-                        shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.16f)),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.PlayArrow,
-                                contentDescription = "Video wallpaper",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = wallpaper.durationLabel.ifBlank { "Live" },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                            )
-                        }
-                    }
-                } else if (wallpaper.sourceBadge == SourceBadge.LOCAL || wallpaper.sourceBadge == SourceBadge.EDITOR) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
-                        shape = RoundedCornerShape(999.dp),
-                    ) {
-                        Text(
-                            text = if (wallpaper.sourceBadge == SourceBadge.EDITOR) "Edited" else "Local",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
-                    }
-                } else if (isAmoled) {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.68f),
-                        shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DarkMode,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(11.dp),
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = "OLED",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                            )
-                        }
-                    }
+        // Top-left status badges (lightweight Box instead of nested Surface)
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (wallpaper.mediaType == MediaType.VIDEO) {
+                Row(
+                    modifier = Modifier
+                        .clip(CardBadgeShape)
+                        .background(Color(0xB8000000))
+                        .border(0.5.dp, Color(0x29FFFFFF), CardBadgeShape)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = "Video wallpaper",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                        text = wallpaper.durationLabel.ifBlank { "Live" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                    )
+                }
+            } else if (wallpaper.sourceBadge == SourceBadge.LOCAL || wallpaper.sourceBadge == SourceBadge.EDITOR) {
+                Text(
+                    text = if (wallpaper.sourceBadge == SourceBadge.EDITOR) "Edited" else "Local",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier
+                        .clip(CardBadgeShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.92f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            } else if (isAmoled) {
+                Row(
+                    modifier = Modifier
+                        .clip(CardBadgeShape)
+                        .background(Color(0xAD000000))
+                        .border(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CardBadgeShape)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DarkMode,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(11.dp),
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                        text = "OLED",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                    )
                 }
             }
+        }
 
-            // Top-right favorite touch target (48dp minimum!)
-            KromaGlassIconButton(
-                icon = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                contentDescription = if (isFavorite) "Remove favorite" else "Add to favorites",
-                tint = if (isFavorite) MaterialTheme.colorScheme.primary else Color.White,
-                onClick = onToggleFavorite,
-                circleSize = 34.dp,
-                iconSize = 17.dp,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .graphicsLayer {
-                        scaleX = favScale
-                        scaleY = favScale
-                    }
-                    .testTag("favorite_toggle_button"),
+        // Top-right favorite touch target (48dp minimum, zero permanent graphicsLayer)
+        KromaGlassIconButton(
+            icon = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+            contentDescription = if (isFavorite) "Remove favorite" else "Add to favorites",
+            tint = if (isFavorite) MaterialTheme.colorScheme.primary else Color.White,
+            onClick = onToggleFavorite,
+            circleSize = 34.dp,
+            iconSize = 17.dp,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .testTag("favorite_toggle_button"),
+        )
+
+        // Bottom editorial caption
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+        ) {
+            Text(
+                text = wallpaper.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-
-            // Bottom editorial caption
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 11.dp),
-            ) {
-                Text(
-                    text = wallpaper.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "${wallpaper.creator} · ${wallpaper.license.licenseName}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.72f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "${wallpaper.creator} · ${wallpaper.license.licenseName}",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xB8FFFFFF),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -425,51 +381,61 @@ fun KromaArtworkImage(
     contentDescription: String,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
-    crossfadeMs: Int = 280,
+    crossfadeMs: Int = 0,
+    targetSizePx: Int? = null,
 ) {
     val context = LocalContext.current
-    val request = remember(context, model, crossfadeMs) {
+    val request = remember(context, model, crossfadeMs, targetSizePx) {
         ImageRequest.Builder(context)
             .data(model)
-            .crossfade(crossfadeMs)
+            .apply {
+                if (crossfadeMs > 0) crossfade(crossfadeMs) else crossfade(false)
+                if (targetSizePx != null && targetSizePx > 0) {
+                    size(targetSizePx)
+                    precision(Precision.INEXACT)
+                }
+            }
             .build()
     }
-    var imageState by remember(model) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
+    var hasLoaded by remember(model) { mutableStateOf(false) }
+    var hasError by remember(model) { mutableStateOf(false) }
 
     Box(modifier = modifier) {
-        if (imageState !is AsyncImagePainter.State.Success && imageState !is AsyncImagePainter.State.Error) {
+        if (!hasLoaded && !hasError) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.surfaceContainerHigh,
-                                MaterialTheme.colorScheme.surfaceContainer,
-                            ),
-                        ),
-                    ),
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             )
         }
         AsyncImage(
             model = request,
             contentDescription = contentDescription,
             contentScale = contentScale,
-            onState = { imageState = it },
+            onState = { state ->
+                when (state) {
+                    is AsyncImagePainter.State.Success -> {
+                        if (!hasLoaded || hasError) {
+                            hasLoaded = true
+                            hasError = false
+                        }
+                    }
+                    is AsyncImagePainter.State.Error -> {
+                        if (!hasError) {
+                            hasError = true
+                            hasLoaded = false
+                        }
+                    }
+                    else -> Unit
+                }
+            },
             modifier = Modifier.fillMaxSize(),
         )
-        if (imageState is AsyncImagePainter.State.Error) {
+        if (hasError) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.surfaceContainerHigh,
-                                MaterialTheme.colorScheme.surfaceContainerLowest,
-                            ),
-                        ),
-                    ),
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(

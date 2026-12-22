@@ -222,6 +222,33 @@ object ImageEditorRenderer {
     }
 
     /**
+     * Produces a softly blurred and dimmed Home screen companion bitmap paired with a crisp Lock screen image.
+     */
+    fun renderPairedHomeBitmap(
+        source: Bitmap,
+        dimAmount: Float = 0.32f,
+        blurRadius: Float = 8f,
+    ): Bitmap {
+        val safeBlur = blurRadius.coerceIn(0f, 18f)
+        val safeDim = dimAmount.coerceIn(0f, 0.75f)
+        val blurred = if (safeBlur > 0.5f) {
+            fastDownsampleBlur(source, safeBlur)
+        } else {
+            source.copy(Bitmap.Config.ARGB_8888, true)
+        }
+        if (safeDim <= 0.005f) return blurred
+        val mutable = if (blurred.isMutable) blurred else blurred.copy(Bitmap.Config.ARGB_8888, true).also {
+            if (blurred !== source) blurred.recycle()
+        }
+        val canvas = Canvas(mutable)
+        val dimPaint = Paint().apply {
+            color = Color.argb((safeDim * 255f).roundToInt().coerceIn(0, 220), 0, 0, 0)
+        }
+        canvas.drawRect(0f, 0f, mutable.width.toFloat(), mutable.height.toFloat(), dimPaint)
+        return mutable
+    }
+
+    /**
      * Fast, zero-dependency blur using multi-step bilinear downsampling & upscaling.
      */
     private fun fastDownsampleBlur(src: Bitmap, radius: Float): Bitmap {
@@ -234,6 +261,7 @@ object ImageEditorRenderer {
         return blurred
     }
 
+
     suspend fun exportToNewLocalFile(
         context: Context,
         sourceFile: File,
@@ -244,9 +272,11 @@ object ImageEditorRenderer {
         applyManager: WallpaperApplyManager,
     ): Result<LocalMediaEntity> = withContext(Dispatchers.IO) {
         runCatching {
-            val src = WallpaperApplyManager.decodeBoundedBitmapWithExifResult(sourceFile, maxDimension = 3072)
+            val (screenW, screenH) = applyManager.getRealScreenSizePx()
+            val windowBound = (max(screenW, screenH) * 1.5f).roundToInt().coerceIn(2048, 3072)
+            val src = WallpaperApplyManager.decodeBoundedBitmapWithExifResult(sourceFile, maxDimension = windowBound)
                 .getOrThrow()
-            val rendered = render(src, params, maxOutputDim = 3072)
+            val rendered = render(src, params, maxOutputDim = windowBound)
             src.recycle()
 
             val dir = File(context.filesDir, "exports").apply { mkdirs() }

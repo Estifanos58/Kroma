@@ -79,6 +79,20 @@
                 android:resource="@xml/kroma_widget_info" />
         </receiver>
 
+        <!-- Jetpack Glance Home-screen Widget -->
+        <receiver
+            android:name=".platform.widget.KromaGlanceWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/kroma_widget_info" />
+        </receiver>
+
+
         <!-- Restore WorkManager auto-changer schedule on reboot / clock / timezone changes -->
         <receiver
             android:name=".platform.scheduling.ScheduleRestoreReceiver"

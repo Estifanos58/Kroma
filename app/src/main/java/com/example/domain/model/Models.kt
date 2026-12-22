@@ -1,5 +1,7 @@
 package com.example.domain.model
 
+import androidx.compose.runtime.Immutable
+
 enum class MediaType {
     IMAGE,
     VIDEO,
@@ -83,6 +85,22 @@ enum class RotationInterval(val label: String, val minutes: Long) {
     WEEKLY("Weekly", 10080L),
 }
 
+enum class RotationTriggerMode(val label: String, val subtitle: String) {
+    ALWAYS("Anytime", "Rotate regardless of theme or time of day"),
+    DARK_MODE_ONLY("Dark mode only", "Rotate when system Dark Mode is active"),
+    NIGHT_HOURS("Night hours", "Prefer rotations between 19:00 and 06:59"),
+    DAY_HOURS("Day hours", "Prefer rotations between 07:00 and 18:59"),
+}
+
+@Immutable
+data class AppliedHistoryEntry(
+    val rowId: Long,
+    val mediaId: String,
+    val target: WallpaperTarget,
+    val timestamp: Long,
+)
+
+
 enum class SourceBadge {
     EXTERNAL,
     LOCAL,
@@ -90,6 +108,7 @@ enum class SourceBadge {
     COMMUNITY,
 }
 
+@Immutable
 data class LicenseInfo(
     val licenseId: String,
     val licenseName: String,
@@ -104,6 +123,7 @@ data class LicenseInfo(
     val isNoDerivatives: Boolean,
 )
 
+@Immutable
 data class Wallpaper(
     val id: String,
     val providerId: String,
@@ -158,6 +178,7 @@ data class Wallpaper(
         }
 }
 
+@Immutable
 data class WallpaperCategory(
     val id: String,
     val name: String,
@@ -168,6 +189,7 @@ data class WallpaperCategory(
     val preferredProvider: String? = null,
 )
 
+@Immutable
 data class WallpaperQuery(
     val text: String = "",
     val categoryId: String? = null,
@@ -192,6 +214,7 @@ data class ProviderPage<T>(
     val errors: List<ProviderIssue> = emptyList(),
 )
 
+@Immutable
 data class ProviderIssue(
     val providerId: String,
     val message: String,
@@ -200,6 +223,7 @@ data class ProviderIssue(
     val isNotConfigured: Boolean = false,
 )
 
+@Immutable
 data class LocalMedia(
     val id: String,
     val sourceUri: String,
@@ -221,6 +245,7 @@ data class LocalMedia(
     val availabilityState: AvailabilityState = AvailabilityState.AVAILABLE,
 )
 
+@Immutable
 data class UserCollection(
     val id: String,
     val name: String,
@@ -233,6 +258,7 @@ data class UserCollection(
     val coverUri: String? = null,
 )
 
+@Immutable
 data class DownloadRecord(
     val id: String,
     val mediaId: String,
@@ -248,6 +274,7 @@ data class DownloadRecord(
     val errorCode: String?,
 )
 
+@Immutable
 data class RotationPlaylist(
     val id: String,
     val title: String,
@@ -257,6 +284,7 @@ data class RotationPlaylist(
     val createdAt: Long,
 )
 
+@Immutable
 data class RotationSchedule(
     val playlistId: String,
     val enabled: Boolean,
@@ -280,12 +308,14 @@ data class RotationSchedule(
     val configuredAt: Long? = null,
 )
 
+@Immutable
 data class ScreenWallpaperState(
     val screen: WallpaperTarget,
     val currentWallpaperId: String? = null,
     val lastSetAt: Long? = null,
 )
 
+@Immutable
 data class AppSettings(
     val onboardingCompleted: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.AMOLED,
@@ -307,6 +337,9 @@ data class AppSettings(
     val parallaxBatterySaver: Boolean = true,
     val rotationAmoledOnly: Boolean = true,
     val rotationAutoFetchAmoled: Boolean = true,
+    val rotationTriggerMode: RotationTriggerMode = RotationTriggerMode.ALWAYS,
+    val rotationPrefetchWifiCharging: Boolean = true,
+    val liveDoubleTapRotate: Boolean = true,
     val autoplayVideoDetail: Boolean = true,
     val highContrastLabels: Boolean = false,
     val termsAcceptedVersion: String = "",
@@ -316,6 +349,7 @@ data class AppSettings(
     val imageMaxSizeMb: Int = 20,
 )
 
+@Immutable
 data class LiveWallpaperConfig(
     val mode: LiveWallpaperMode = LiveWallpaperMode.PARALLAX_IMAGE,
     val mediaPath: String = "",
@@ -326,6 +360,7 @@ data class LiveWallpaperConfig(
     val parallaxEnabled: Boolean = true,
     val parallaxIntensity: Float = 0.35f,
     val batterySaver: Boolean = true,
+    val doubleTapToRotate: Boolean = true,
     val title: String = "",
 )
 
@@ -334,6 +369,7 @@ enum class LiveWallpaperMode {
     PARALLAX_IMAGE,
 }
 
+@Immutable
 data class EditorParams(
     val rotationDegrees: Float = 0f,
     val flipHorizontal: Boolean = false,
@@ -367,6 +403,7 @@ enum class EditorFilterPreset(val label: String) {
     CYBER("Chroma"),
 }
 
+@Immutable
 data class CommunityPost(
     val id: String,
     val ownerId: String,
@@ -385,6 +422,7 @@ data class CommunityPost(
     val licenseName: String,
 )
 
+@Immutable
 data class ReportEntry(
     val id: String,
     val targetId: String,
@@ -395,6 +433,7 @@ data class ReportEntry(
     val createdAt: Long,
 )
 
+@Immutable
 data class UploadQuotaStatus(
     val maxImageMb: Int = 20,
     val maxVideoMb: Int = 100,

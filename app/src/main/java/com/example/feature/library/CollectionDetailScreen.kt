@@ -122,7 +122,7 @@ fun CollectionDetailScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Top bar & title
-            item(span = { GridItemSpan(maxLineSpan) }) {
+            item(key = "collection_detail_header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -294,7 +294,7 @@ fun CollectionDetailScreen(
             }
 
             if (items.isEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "collection_detail_empty", span = { GridItemSpan(maxLineSpan) }, contentType = "empty_state") {
                     EmptyGalleryState(
                         title = "This collection is empty",
                         subtitle = "Add images from Explore, Favorites, or your local imports to preview, set as wallpaper, or rotate automatically.",
@@ -303,7 +303,7 @@ fun CollectionDetailScreen(
                     )
                 }
             } else {
-                items(items, key = { it.id }) { wp ->
+                items(items, key = { it.id }, contentType = { "collection_item" }) { wp ->
                     val isOfflineReady = wp.id in offlineReadyIds
                     CollectionMediaCard(
                         wallpaper = wp,
@@ -381,6 +381,7 @@ private fun CollectionMediaCard(
                 model = model,
                 contentDescription = wallpaper.title,
                 contentScale = ContentScale.Crop,
+                targetSizePx = 512,
                 modifier = Modifier.fillMaxSize(),
             )
 
@@ -521,7 +522,7 @@ private fun AddItemsToCollectionDialog(
                         .height(320.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(candidates, key = { it.id }) { wp ->
+                    items(candidates, key = { it.id }, contentType = { "candidate_row" }) { wp ->
                         val checked = wp.id in selectedIds
                         Row(
                             modifier = Modifier
@@ -546,6 +547,7 @@ private fun AddItemsToCollectionDialog(
                                 model = candidateLocalFile ?: wp.thumbnailUri,
                                 contentDescription = wp.title,
                                 contentScale = ContentScale.Crop,
+                                targetSizePx = 160,
                                 modifier = Modifier
                                     .size(44.dp)
                                     .clip(RoundedCornerShape(8.dp)),

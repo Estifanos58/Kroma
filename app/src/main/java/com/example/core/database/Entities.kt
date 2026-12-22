@@ -5,7 +5,10 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "wallpapers")
+@Entity(
+    tableName = "wallpapers",
+    indices = [Index("retrievedAt"), Index("localFilePath")],
+)
 data class WallpaperEntity(
     @PrimaryKey val id: String,
     val providerId: String,
@@ -47,7 +50,10 @@ data class WallpaperEntity(
     val availabilityState: String,
 )
 
-@Entity(tableName = "local_media")
+@Entity(
+    tableName = "local_media",
+    indices = [Index("origin"), Index("importedAt")],
+)
 data class LocalMediaEntity(
     @PrimaryKey val id: String,
     val sourceUri: String,
@@ -69,7 +75,10 @@ data class LocalMediaEntity(
     val availabilityState: String,
 )
 
-@Entity(tableName = "collections")
+@Entity(
+    tableName = "collections",
+    indices = [Index(value = ["sortOrder", "updatedAt"])],
+)
 data class CollectionEntity(
     @PrimaryKey val id: String,
     val name: String,
@@ -100,7 +109,10 @@ data class CollectionItemCrossRef(
     val sortOrder: Int,
 )
 
-@Entity(tableName = "favorites")
+@Entity(
+    tableName = "favorites",
+    indices = [Index("savedAt")],
+)
 data class FavoriteEntity(
     @PrimaryKey val mediaId: String,
     val sourceType: String,
@@ -116,7 +128,10 @@ data class HistoryEntity(
     val timestamp: Long,
 )
 
-@Entity(tableName = "downloads")
+@Entity(
+    tableName = "downloads",
+    indices = [Index("mediaId"), Index("startedAt")],
+)
 data class DownloadEntity(
     @PrimaryKey val id: String,
     val mediaId: String,
@@ -132,7 +147,10 @@ data class DownloadEntity(
     val errorCode: String?,
 )
 
-@Entity(tableName = "playlists")
+@Entity(
+    tableName = "playlists",
+    indices = [Index("createdAt")],
+)
 data class PlaylistEntity(
     @PrimaryKey val id: String,
     val title: String,
@@ -190,3 +208,14 @@ data class ReportEntity(
     val status: String,
     val createdAt: Long,
 )
+
+@Entity(
+    tableName = "edit_recipes",
+    indices = [Index("updatedAt")],
+)
+data class EditRecipeEntity(
+    @PrimaryKey val mediaId: String,
+    val paramsJson: String,
+    val updatedAt: Long,
+)
+

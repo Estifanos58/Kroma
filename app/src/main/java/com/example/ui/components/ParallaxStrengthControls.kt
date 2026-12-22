@@ -63,6 +63,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.platform.livewallpaper.ParallaxMath
 import com.example.platform.livewallpaper.ParallaxMotionState
 import com.example.platform.livewallpaper.ParallaxSensorType
@@ -86,10 +88,12 @@ private fun rememberLiveParallaxTilt(
     batterySaver: Boolean,
     intensity: Float,
     sensorType: ParallaxSensorType,
+    isActive: Boolean = true,
 ): Pair<Float, Float> {
     val context = LocalContext.current
     var motionState by remember { mutableStateOf(ParallaxMotionState()) }
-    val active = ParallaxMath.isMotionActive(enabled, batterySaver, intensity) &&
+    val active = isActive &&
+        ParallaxMath.isMotionActive(enabled, batterySaver, intensity) &&
         sensorType != ParallaxSensorType.NONE
 
     DisposableEffect(context, active, sensorType, intensity) {
@@ -279,12 +283,14 @@ fun ParallaxDepthPreviewCard(
     batterySaver: Boolean,
     sensorType: ParallaxSensorType,
     modifier: Modifier = Modifier,
+    isActive: Boolean = true,
 ) {
     val (sensorTiltX, sensorTiltY) = rememberLiveParallaxTilt(
         enabled = enabled,
         batterySaver = batterySaver,
         intensity = intensity,
         sensorType = sensorType,
+        isActive = isActive,
     )
 
     var dragTiltX by remember { mutableFloatStateOf(0f) }
@@ -367,9 +373,18 @@ fun ParallaxDepthPreviewCard(
                 translationY = transform.shiftY
             }
 
-        if (previewImageFile != null && previewImageFile.exists()) {
+        if (previewImageFile != null) {
+            val context = LocalContext.current
+            val previewRequest = remember(context, previewImageFile) {
+                ImageRequest.Builder(context)
+                    .data(previewImageFile)
+                    .size(640)
+                    .precision(Precision.INEXACT)
+                    .crossfade(120)
+                    .build()
+            }
             AsyncImage(
-                model = previewImageFile,
+                model = previewRequest,
                 contentDescription = "Parallax live wallpaper preview",
                 contentScale = ContentScale.Crop,
                 modifier = layerModifier,

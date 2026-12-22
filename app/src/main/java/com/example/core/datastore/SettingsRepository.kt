@@ -16,6 +16,7 @@ import com.example.domain.model.DownloadQuality
 import com.example.domain.model.GridDensity
 import com.example.domain.model.LiveWallpaperConfig
 import com.example.domain.model.LiveWallpaperMode
+import com.example.domain.model.RotationTriggerMode
 import com.example.domain.model.ThemeMode
 import com.example.domain.model.WallpaperTarget
 import kotlinx.coroutines.flow.Flow
@@ -46,6 +47,9 @@ class SettingsRepository(private val context: Context) {
         val PARALLAX_BATTERY_SAVER = booleanPreferencesKey("parallax_battery_saver")
         val ROTATION_AMOLED_ONLY = booleanPreferencesKey("rotation_amoled_only")
         val ROTATION_AUTO_FETCH_AMOLED = booleanPreferencesKey("rotation_auto_fetch_amoled")
+        val ROTATION_TRIGGER_MODE = stringPreferencesKey("rotation_trigger_mode")
+        val ROTATION_PREFETCH_WIFI_CHARGING = booleanPreferencesKey("rotation_prefetch_wifi_charging")
+        val LIVE_DOUBLE_TAP_ROTATE = booleanPreferencesKey("live_double_tap_rotate")
         val AUTOPLAY_VIDEO_DETAIL = booleanPreferencesKey("autoplay_video_detail")
         val HIGH_CONTRAST_LABELS = booleanPreferencesKey("high_contrast_labels")
         val TERMS_VERSION = stringPreferencesKey("terms_accepted_version")
@@ -83,6 +87,11 @@ class SettingsRepository(private val context: Context) {
             parallaxBatterySaver = prefs[Keys.PARALLAX_BATTERY_SAVER] ?: true,
             rotationAmoledOnly = prefs[Keys.ROTATION_AMOLED_ONLY] ?: true,
             rotationAutoFetchAmoled = prefs[Keys.ROTATION_AUTO_FETCH_AMOLED] ?: true,
+            rotationTriggerMode = prefs[Keys.ROTATION_TRIGGER_MODE]?.let {
+                runCatching { RotationTriggerMode.valueOf(it) }.getOrNull()
+            } ?: RotationTriggerMode.ALWAYS,
+            rotationPrefetchWifiCharging = prefs[Keys.ROTATION_PREFETCH_WIFI_CHARGING] ?: true,
+            liveDoubleTapRotate = prefs[Keys.LIVE_DOUBLE_TAP_ROTATE] ?: true,
             autoplayVideoDetail = prefs[Keys.AUTOPLAY_VIDEO_DETAIL] ?: true,
             highContrastLabels = prefs[Keys.HIGH_CONTRAST_LABELS] ?: false,
             termsAcceptedVersion = prefs[Keys.TERMS_VERSION] ?: "",
@@ -102,6 +111,7 @@ class SettingsRepository(private val context: Context) {
             parallaxEnabled = prefs[Keys.PARALLAX_ENABLED] ?: false,
             parallaxIntensity = prefs[Keys.PARALLAX_INTENSITY] ?: 0.35f,
             batterySaver = prefs[Keys.PARALLAX_BATTERY_SAVER] ?: true,
+            doubleTapToRotate = prefs[Keys.LIVE_DOUBLE_TAP_ROTATE] ?: true,
             title = prefs[Keys.LIVE_TITLE].orEmpty(),
         )
     }
@@ -134,6 +144,9 @@ class SettingsRepository(private val context: Context) {
     }
     suspend fun setRotationAmoledOnly(enabled: Boolean) = edit { it[Keys.ROTATION_AMOLED_ONLY] = enabled }
     suspend fun setRotationAutoFetchAmoled(enabled: Boolean) = edit { it[Keys.ROTATION_AUTO_FETCH_AMOLED] = enabled }
+    suspend fun setRotationTriggerMode(mode: RotationTriggerMode) = edit { it[Keys.ROTATION_TRIGGER_MODE] = mode.name }
+    suspend fun setRotationPrefetchWifiCharging(enabled: Boolean) = edit { it[Keys.ROTATION_PREFETCH_WIFI_CHARGING] = enabled }
+    suspend fun setLiveDoubleTapRotate(enabled: Boolean) = edit { it[Keys.LIVE_DOUBLE_TAP_ROTATE] = enabled }
     suspend fun setAutoplayVideoDetail(enabled: Boolean) = edit { it[Keys.AUTOPLAY_VIDEO_DETAIL] = enabled }
     suspend fun setHighContrastLabels(enabled: Boolean) = edit { it[Keys.HIGH_CONTRAST_LABELS] = enabled }
     suspend fun setTermsAcceptedVersion(version: String) = edit { it[Keys.TERMS_VERSION] = version }
@@ -147,6 +160,7 @@ class SettingsRepository(private val context: Context) {
         it[Keys.PARALLAX_ENABLED] = config.parallaxEnabled
         it[Keys.PARALLAX_INTENSITY] = config.parallaxIntensity.coerceIn(0f, 1f)
         it[Keys.PARALLAX_BATTERY_SAVER] = config.batterySaver
+        it[Keys.LIVE_DOUBLE_TAP_ROTATE] = config.doubleTapToRotate
         it[Keys.LIVE_TITLE] = config.title
     }
 

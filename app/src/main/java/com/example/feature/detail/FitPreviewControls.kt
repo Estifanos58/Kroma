@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -79,6 +80,11 @@ internal fun FitPreviewBottomDock(
     onSelectOverlayMode: (Int) -> Unit,
     onSelectTarget: (WallpaperTarget) -> Unit,
     onConfirm: () -> Unit,
+    showPalettePreview: Boolean = false,
+    hasPalette: Boolean = false,
+    onTogglePalettePreview: () -> Unit = {},
+    pairedLockHomeMode: Boolean = false,
+    onTogglePairedLockHomeMode: () -> Unit = {},
     canConfirm: Boolean = true,
     downloadError: String? = null,
     modifier: Modifier = Modifier,
@@ -129,7 +135,7 @@ internal fun FitPreviewBottomDock(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                items(CropPreset.entries) { preset ->
+                items(CropPreset.entries, key = { it.name }, contentType = { "crop_preset" }) { preset ->
                     val active = cropPreset == preset
                     Surface(
                         modifier = Modifier
@@ -412,7 +418,7 @@ internal fun FitPreviewBottomDock(
                     Triple(WallpaperTarget.LOCK, "Lock", Icons.Rounded.Lock),
                     Triple(WallpaperTarget.BOTH, "Both", Icons.Rounded.Smartphone),
                 ).forEach { (item, label, icon) ->
-                    val selected = target == item
+                    val selected = !pairedLockHomeMode && target == item
                     Surface(
                         modifier = Modifier
                             .weight(1f)
@@ -444,6 +450,81 @@ internal fun FitPreviewBottomDock(
                                 color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
                             )
                         }
+                    }
+                }
+            }
+
+            // Material You Palette & One-Tap Paired Lock + Soft Home toggles
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled = hasPalette && !isApplying, onClick = onTogglePalettePreview)
+                        .testTag("fit_palette_preview_toggle"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (showPalettePreview) MaterialTheme.colorScheme.secondary.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
+                    border = BorderStroke(
+                        0.75.dp,
+                        if (showPalettePreview) MaterialTheme.colorScheme.secondary else Color.White.copy(alpha = 0.12f),
+                    ),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Palette,
+                            contentDescription = null,
+                            tint = if (showPalettePreview) MaterialTheme.colorScheme.secondary else Color.White.copy(alpha = 0.8f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (showPalettePreview) "Palette On" else "Material You",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (showPalettePreview) MaterialTheme.colorScheme.secondary else Color.White,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled = !isApplying, onClick = onTogglePairedLockHomeMode)
+                        .testTag("fit_paired_mode_toggle"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (pairedLockHomeMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
+                    border = BorderStroke(
+                        0.75.dp,
+                        if (pairedLockHomeMode) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.12f),
+                    ),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.BlurOn,
+                            contentDescription = null,
+                            tint = if (pairedLockHomeMode) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.8f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (pairedLockHomeMode) "Paired Active" else "Crisp Lock + Soft Home",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (pairedLockHomeMode) MaterialTheme.colorScheme.primary else Color.White,
+                            fontWeight = FontWeight.Medium,
+                        )
                     }
                 }
             }
@@ -505,10 +586,11 @@ internal fun FitPreviewBottomDock(
                         Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = when (target) {
-                                WallpaperTarget.HOME -> "Set Home Screen Wallpaper"
-                                WallpaperTarget.LOCK -> "Set Lock Screen Wallpaper"
-                                WallpaperTarget.BOTH -> "Set Both Wallpapers"
+                            text = when {
+                                pairedLockHomeMode -> "Apply Paired Lock & Soft Home"
+                                target == WallpaperTarget.HOME -> "Set Home Screen Wallpaper"
+                                target == WallpaperTarget.LOCK -> "Set Lock Screen Wallpaper"
+                                else -> "Set Both Wallpapers"
                             },
                             style = MaterialTheme.typography.titleSmall,
                         )

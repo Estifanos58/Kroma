@@ -420,7 +420,7 @@ fun WallpaperDetailScreen(
             if (similarItems.isNotEmpty()) {
                 Text("More like this", style = MaterialTheme.typography.titleMedium)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(similarItems, key = { "sim_${it.id}" }) { sim ->
+                    items(similarItems, key = { "sim_${it.id}" }, contentType = { "similar_card" }) { sim ->
                         WallpaperGridCard(
                             wallpaper = sim,
                             isFavorite = false,

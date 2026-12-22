@@ -25,9 +25,11 @@ class KromaApplication : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
             .okHttpClient(container.mediaHttpClient)
+            .allowHardware(true)
+            .allowRgb565(true)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.20)
+                    .maxSizePercent(0.25)
                     .build()
             }
             .diskCache {
@@ -36,7 +38,7 @@ class KromaApplication : Application(), ImageLoaderFactory {
                     .maxSizeBytes(128L * 1024L * 1024L) // 128 MB bounded cache
                     .build()
             }
-            .crossfade(220)
+            .crossfade(false)
             .respectCacheHeaders(false)
             .build()
     }

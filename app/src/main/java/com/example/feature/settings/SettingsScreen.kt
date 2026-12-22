@@ -116,6 +116,8 @@ fun SettingsScreen(
     providerKeysStatus: ProviderApiKeysStatus = ProviderApiKeysStatus(),
     onSaveProviderApiKey: (KeyedProviderType, String) -> Unit = { _, _ -> },
     onRemoveProviderApiKey: (KeyedProviderType) -> Unit = {},
+    onSetLiveDoubleTapRotate: (Boolean) -> Unit = {},
+    showAmbientBackdrop: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     var activeLegalDialog by remember { mutableStateOf<String?>(null) }
@@ -127,13 +129,13 @@ fun SettingsScreen(
         },
     )
 
-    KromaAmbientBackdrop(modifier = modifier) {
+    KromaAmbientBackdrop(modifier = modifier, enabled = showAmbientBackdrop) {
         LazyColumn(
             modifier = Modifier.fillMaxSize().testTag("settings_list"),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            item {
+            item(key = "settings_header", contentType = "header") {
                 Column(
                     modifier = Modifier.statusBarsPadding().padding(horizontal = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -152,7 +154,7 @@ fun SettingsScreen(
             }
 
             // Appearance
-            item {
+            item(key = "settings_appearance", contentType = "card") {
                 SettingsCard("Appearance & Layout", Icons.Rounded.Palette) {
                     Text("Theme", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -180,7 +182,7 @@ fun SettingsScreen(
             }
 
             // Auto-Rotation Summary & Quick Tile
-            item {
+            item(key = "settings_auto_rotation", contentType = "card") {
                 val fmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
                 fun summaryFor(slotSchedule: RotationSchedule?): String = when {
                     slotSchedule == null || !slotSchedule.enabled -> "Off"
@@ -248,7 +250,7 @@ fun SettingsScreen(
             }
 
             // Media & Storage
-            item {
+            item(key = "settings_media_storage", contentType = "card") {
                 SettingsCard("Media, Downloads & Storage", Icons.Rounded.Storage) {
                     Text("Default download quality", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -285,7 +287,7 @@ fun SettingsScreen(
             }
 
             // Live & Parallax Controls
-            item {
+            item(key = "settings_parallax", contentType = "card") {
                 val sensorType = rememberParallaxSensorType()
                 SettingsCard("Live & Parallax Motion", Icons.Rounded.MotionPhotosOn) {
                     SettingsSwitch(
@@ -311,11 +313,18 @@ fun SettingsScreen(
                             onSetParallax(settings.parallaxEnabled, next, settings.parallaxBatterySaver)
                         },
                     )
+                    SettingsSwitch(
+                        title = "Double-tap live wallpaper to rotate",
+                        subtitle = "Crossfades to the next local wallpaper on your Home screen",
+                        checked = settings.liveDoubleTapRotate,
+                        onChange = onSetLiveDoubleTapRotate,
+                        testTag = "live_double_tap_rotate_switch",
+                    )
                 }
             }
 
             // Notifications & Quiet Hours
-            item {
+            item(key = "settings_notifications", contentType = "card") {
                 SettingsCard("Notifications & Quiet Hours", Icons.Rounded.Notifications) {
                     SettingsSwitch("Download alerts", "Complete & failure updates", settings.notificationsDownloads, onSetNotificationDownloads)
                     SettingsSwitch(
@@ -342,7 +351,7 @@ fun SettingsScreen(
             }
 
             // Provider API Keys (device-local Keystore encryption)
-            item {
+            item(key = "settings_provider_keys", contentType = "card") {
                 SettingsCard(
                     title = "Provider API Keys",
                     icon = Icons.Rounded.Key,
@@ -384,7 +393,7 @@ fun SettingsScreen(
             }
 
             // Sources & Community status
-            item {
+            item(key = "settings_sources", contentType = "card") {
                 SettingsCard("Open-Media Sources & Backend", Icons.Rounded.CloudQueue) {
                     StatusRow("Openverse (Images)", "Live · Keyless")
                     StatusRow("Wikimedia Commons (Images/Video)", "Live · Keyless")
@@ -410,7 +419,7 @@ fun SettingsScreen(
             }
 
             // Privacy, Legal & About
-            item {
+            item(key = "settings_about", contentType = "card") {
                 SettingsCard("Privacy, Terms & About Kroma", Icons.Rounded.Shield) {
                     Text("Kroma v1.0.0 · Free & local-first · No ads or tracking SDKs.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("AI wallpaper generation is deferred to a future release.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
