@@ -13,6 +13,8 @@ import com.example.domain.policy.DiscoveryLogic
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import com.example.core.network.NetworkClientFactory
+import com.squareup.moshi.Types
 import retrofit2.HttpException
 import java.io.IOException
 
@@ -21,6 +23,11 @@ class WallpaperDiscoveryRepository(
     private val wallpaperDao: WallpaperDao,
     private val circuitBreaker: ProviderCircuitBreaker = ProviderCircuitBreaker(),
 ) {
+
+    private companion object {
+        val API_KEY_PARAM_REGEX = Regex("(?i)(api_key|wskey|x-api-key)=([^&\\s]+)")
+        val WHITESPACE_REGEX = Regex("\\s+")
+    }
 
     suspend fun search(
         query: WallpaperQuery,
@@ -53,16 +60,28 @@ class WallpaperDiscoveryRepository(
 
         if (targets.isEmpty()) {
             val allDisabled = matchingConfigured.isEmpty()
+            val explicitFilter = query.providerFilter?.takeIf { it.isNotBlank() }
+            val disabledMessage = when {
+                explicitFilter != null -> {
+                    val targetProvider = providers.firstOrNull { it.providerId == explicitFilter }
+                    if (targetProvider?.requiresApiKey == true) {
+                        "Add your optional ${targetProvider.displayName} API key in Settings > Provider API Keys."
+                    } else {
+                        "No matching providers configured."
+                    }
+                }
+                else -> "No matching providers configured."
+            }
             return@coroutineScope ProviderPage(
                 items = emptyList(),
                 page = query.page,
                 hasMore = false,
-                providerId = query.providerFilter ?: "aggregated",
+                providerId = explicitFilter ?: "aggregated",
                 errors = if (allDisabled) {
                     listOf(
                         ProviderIssue(
-                            providerId = query.providerFilter ?: "aggregated",
-                            message = "No matching providers configured.",
+                            providerId = explicitFilter ?: "aggregated",
+                            message = disabledMessage,
                             isNotConfigured = true,
                         ),
                     )
@@ -79,9 +98,11 @@ class WallpaperDiscoveryRepository(
                     circuitBreaker.recordSuccess(provider.providerId)
                     page
                 }.getOrElse { error ->
-                    val httpCode = (error as? HttpException)?.code()
+                    val httpError = error as? HttpException
+                    val httpCode = httpError?.code()
                     val isRateLimit = httpCode == 429
                     val isOffline = error is IOException
+                    val upstreamMessage = httpError?.let { extractUpstreamErrorMessage(it) }
                     circuitBreaker.recordFailure(provider.providerId, isRateLimit = isRateLimit)
                     ProviderPage(
                         items = emptyList(),
@@ -94,6 +115,12 @@ class WallpaperDiscoveryRepository(
                                 message = when {
                                     isRateLimit -> "${provider.displayName} rate limit reached (HTTP 429)."
                                     isOffline -> "${provider.displayName} could not be reached."
+                                    httpCode == 401 || httpCode == 403 -> {
+                                        val suffix = upstreamMessage?.let { " $it" }.orEmpty()
+                                        "${provider.displayName} rejected the API key (HTTP $httpCode). Check Settings > Provider API Keys.$suffix"
+                                    }
+                                    httpCode != null && upstreamMessage != null ->
+                                        "${provider.displayName} returned HTTP $httpCode: $upstreamMessage"
                                     httpCode != null -> "${provider.displayName} returned HTTP $httpCode."
                                     else -> "${provider.displayName} temporarily unavailable."
                                 },
@@ -110,7 +137,7 @@ class WallpaperDiscoveryRepository(
         var hasMore = false
         var anySucceeded = false
         results.forEach { page ->
-            if (page.errors.none { it.isOffline || it.isRateLimited }) {
+            if (page.errors.isEmpty()) {
                 anySucceeded = true
             }
             merged += page.items
@@ -184,5 +211,28 @@ class WallpaperDiscoveryRepository(
             index++
         }
         return result.distinctBy { it.id }
+    }
+
+    private fun extractUpstreamErrorMessage(httpException: HttpException): String? {
+        val raw = runCatching { httpException.response()?.errorBody()?.string() }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        val extracted = runCatching {
+            val mapType = Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+            val adapter = NetworkClientFactory.moshi.adapter<Map<String, Any?>>(mapType)
+            val map = adapter.fromJson(raw)
+            val errVal = map?.get("error")
+            val errMapMsg = (errVal as? Map<*, *>)?.get("message")?.toString()?.takeIf { it.isNotBlank() }
+            val errStr = (errVal as? String)?.takeIf { it.isNotBlank() }
+            val msgStr = (map?.get("message") as? String)?.takeIf { it.isNotBlank() }
+            val detailStr = (map?.get("detail") as? String)?.takeIf { it.isNotBlank() }
+            listOfNotNull(errMapMsg, errStr, msgStr, detailStr).firstOrNull()
+        }.getOrNull() ?: raw.takeIf { !it.trimStart().startsWith("<") }
+        return extracted
+            ?.replace(API_KEY_PARAM_REGEX, "$1=[redacted]")
+            ?.replace(WHITESPACE_REGEX, " ")
+            ?.trim()
+            ?.take(160)
+            ?.takeIf { it.isNotBlank() }
     }
 }

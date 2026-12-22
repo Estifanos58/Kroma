@@ -298,7 +298,7 @@ data class AppSettings(
     val preferredCategoryIds: Set<String> = emptySet(),
     val notificationsDownloads: Boolean = true,
     val notificationsDaily: Boolean = false,
-    val notificationsRotation: Boolean = true,
+    val notificationsRotation: Boolean = false,
     val quietHoursEnabled: Boolean = true,
     val quietHoursStart: Int = 22,
     val quietHoursEnd: Int = 7,

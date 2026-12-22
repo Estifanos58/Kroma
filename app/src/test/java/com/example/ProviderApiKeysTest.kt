@@ -196,13 +196,16 @@ class ProviderApiKeysTest {
         val euResult = repo.search(WallpaperQuery(text = "alpine", providerFilter = "europeana"))
         assertEquals(1, euResult.items.size)
         val euReq = server.takeRequest()
-        assertTrue(euReq.path!!.contains("wskey=eu-live-5678"))
+        assertEquals("eu-live-5678", euReq.getHeader("X-Api-Key"))
+        assertFalse("Europeana must not send deprecated wskey query parameter", euReq.path!!.contains("wskey="))
 
-        // Update Europeana key -> new key sent on next call
+        // Update Europeana key -> new key sent via X-Api-Key header on next call
         store.setKey(KeyedProviderType.EUROPEANA, "eu-rotated-9999")
-        server.enqueue(MockResponse().setBody("""{"totalResults": 0, "items": []}"""))
+        server.enqueue(MockResponse().setBody("""{"success": true, "totalResults": 0, "items": []}"""))
         europeana.search(WallpaperQuery(text = "sky"))
-        assertTrue(server.takeRequest().path!!.contains("wskey=eu-rotated-9999"))
+        val rotatedReq = server.takeRequest()
+        assertEquals("eu-rotated-9999", rotatedReq.getHeader("X-Api-Key"))
+        assertFalse(rotatedReq.path!!.contains("wskey="))
 
         // Remove keys -> both integrations disabled again without restart
         store.removeKey(KeyedProviderType.SMITHSONIAN)
@@ -293,5 +296,153 @@ class ProviderApiKeysTest {
         composeRule.onNodeWithTag("europeana_api_key_remove").performClick()
         assertNull(store.getKey(KeyedProviderType.EUROPEANA))
         composeRule.onNodeWithTag("europeana_api_key_status").assertTextContains("Disabled")
+    }
+
+    @Test
+    fun `europeana license urls recognize open licenses and strictly reject restricted rights`() = runTest {
+        val store = InMemoryProviderApiKeyStore().apply { setKey(KeyedProviderType.EUROPEANA, "eu-lic-key") }
+        val europeana = EuropeanaProvider(
+            api = retrofit().create(EuropeanaApi::class.java),
+            apiKeyProvider = { store.getKey(KeyedProviderType.EUROPEANA) },
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "success": true,
+                  "totalResults": 7,
+                  "items": [
+                    {
+                      "id": "/ok/cc0",
+                      "title": ["CC0 Item"],
+                      "edmPreview": ["http://api.europeana.eu/thumb/cc0.jpg"],
+                      "rights": ["http://creativecommons.org/publicdomain/zero/1.0/"]
+                    },
+                    {
+                      "id": "/ok/pdm",
+                      "title": ["PDM Item"],
+                      "edmPreview": ["https://api.europeana.eu/thumb/pdm.jpg"],
+                      "rights": ["http://creativecommons.org/publicdomain/mark/1.0/"]
+                    },
+                    {
+                      "id": "/ok/by",
+                      "title": ["BY Item"],
+                      "edmPreview": ["https://api.europeana.eu/thumb/by.jpg"],
+                      "rights": ["http://creativecommons.org/licenses/by/4.0/"]
+                    },
+                    {
+                      "id": "/ok/bysa",
+                      "title": ["BY-SA Item"],
+                      "edmPreview": ["https://api.europeana.eu/thumb/bysa.jpg"],
+                      "rights": ["https://creativecommons.org/licenses/by-sa/3.0/"]
+                    },
+                    {
+                      "id": "/bad/nc",
+                      "title": ["NC Item"],
+                      "edmPreview": ["https://api.europeana.eu/thumb/nc.jpg"],
+                      "rights": ["http://creativecommons.org/licenses/by-nc/4.0/"]
+                    },
+                    {
+                      "id": "/bad/inc",
+                      "title": ["InC Item"],
+                      "edmPreview": ["https://api.europeana.eu/thumb/inc.jpg"],
+                      "rights": ["http://rightsstatements.org/vocab/InC/1.0/"]
+                    },
+                    {
+                      "id": "/bad/mixed",
+                      "title": ["Mixed Rights Item"],
+                      "edmPreview": ["https://api.europeana.eu/thumb/mixed.jpg"],
+                      "rights": [
+                        "http://creativecommons.org/licenses/by/4.0/",
+                        "http://rightsstatements.org/vocab/CNE/1.0/"
+                      ]
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        val page = europeana.search(WallpaperQuery(text = "painting"))
+        assertEquals(listOf("europeana:/ok/cc0", "europeana:/ok/pdm", "europeana:/ok/by", "europeana:/ok/bysa"), page.items.map { it.id })
+        // HTTP URL on api.europeana.eu is safely upgraded to HTTPS
+        assertEquals("https://api.europeana.eu/thumb/cc0.jpg", page.items.first().thumbnailUri)
+    }
+
+    @Test
+    fun `smithsonian and europeana surface actionable upstream errors without leaking keys`() = runTest {
+        val store = InMemoryProviderApiKeyStore().apply {
+            setKey(KeyedProviderType.SMITHSONIAN, "si-secret-abc")
+            setKey(KeyedProviderType.EUROPEANA, "eu-secret-xyz")
+        }
+        val smithsonian = SmithsonianProvider(
+            api = retrofit().create(SmithsonianApi::class.java),
+            apiKeyProvider = { store.getKey(KeyedProviderType.SMITHSONIAN) },
+        )
+        val europeana = EuropeanaProvider(
+            api = retrofit().create(EuropeanaApi::class.java),
+            apiKeyProvider = { store.getKey(KeyedProviderType.EUROPEANA) },
+        )
+        val repo = WallpaperDiscoveryRepository(listOf(smithsonian, europeana), db.wallpaperDao())
+
+        // Europeana HTTP 200 with success:false payload
+        server.enqueue(MockResponse().setBody("""{"success": false, "error": "Invalid key eu-secret-xyz"}"""))
+        val euLogicalErr = repo.search(WallpaperQuery(text = "sky", providerFilter = "europeana"))
+        assertTrue(euLogicalErr.items.isEmpty())
+        assertEquals(1, euLogicalErr.errors.size)
+        assertTrue(euLogicalErr.errors.first().message.contains("Europeana:"))
+        assertFalse(euLogicalErr.errors.first().message.contains("eu-secret-xyz"))
+
+        // Smithsonian HTTP 403 invalid API key
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(403)
+                .setBody("""{"error":{"code":"API_KEY_INVALID","message":"An invalid api_key=si-secret-abc was supplied."}}"""),
+        )
+        val siHttpErr = repo.search(WallpaperQuery(text = "nature", providerFilter = "smithsonian"))
+        assertTrue(siHttpErr.items.isEmpty())
+        assertEquals(1, siHttpErr.errors.size)
+        val siMsg = siHttpErr.errors.first().message
+        assertTrue("Expected invalid key hint, got: $siMsg", siMsg.contains("rejected the API key"))
+        assertTrue("Expected HTTP 403, got: $siMsg", siMsg.contains("403"))
+        assertFalse("Must redact api_key query secret: $siMsg", siMsg.contains("si-secret-abc"))
+    }
+
+    @Test
+    fun `explore filter sheet includes smithsonian and europeana and shows provider error details`() {
+        var latestQuery = WallpaperQuery(text = "museum")
+        composeRule.setContent {
+            KromaTheme(themeMode = ThemeMode.AMOLED, dynamicColor = false) {
+                com.example.feature.explore.ExploreScreen(
+                    query = latestQuery,
+                    results = emptyList(),
+                    favoriteIds = emptySet(),
+                    gridDensity = com.example.domain.model.GridDensity.COMFORTABLE,
+                    hasMore = false,
+                    isLoading = false,
+                    issues = listOf(
+                        com.example.domain.model.ProviderIssue(
+                            providerId = "europeana",
+                            message = "Add your optional Europeana API key in Settings > Provider API Keys.",
+                            isNotConfigured = true,
+                        ),
+                    ),
+                    onQueryChange = { latestQuery = it },
+                    onSearch = {},
+                    onLoadMore = {},
+                    onWallpaperClick = {},
+                    onToggleFavorite = {},
+                )
+            }
+        }
+
+        // Empty state shows exact provider-specific message
+        composeRule.onNodeWithTag("explore_issue_europeana").assertIsDisplayed()
+        composeRule.onNodeWithTag("explore_filter_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("explore_provider_smithsonian").assertIsDisplayed().performClick()
+        assertEquals("smithsonian", latestQuery.providerFilter)
+        composeRule.onNodeWithTag("explore_provider_europeana").assertIsDisplayed().performClick()
+        assertEquals("europeana", latestQuery.providerFilter)
     }
 }

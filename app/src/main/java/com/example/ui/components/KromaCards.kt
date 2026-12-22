@@ -44,7 +44,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,7 +60,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
 import com.example.R
 import com.example.domain.model.MediaType
@@ -66,6 +69,21 @@ import com.example.domain.model.SourceBadge
 import com.example.domain.model.Wallpaper
 import com.example.domain.policy.RotationLogic
 import java.io.File
+
+/**
+ * Resolves a local file model if present on disk without repeating filesystem stat() calls
+ * on every recomposition or animation frame.
+ */
+@Composable
+fun rememberResolvedArtworkModel(
+    localFilePath: String?,
+    fallbackUri: String?,
+): Any? = remember(localFilePath, fallbackUri) {
+    localFilePath?.takeIf { it.isNotBlank() }?.let { path ->
+        val file = File(path)
+        if (file.exists()) file else null
+    } ?: fallbackUri?.takeIf { it.isNotBlank() }
+}
 
 @Composable
 fun WallpaperGridCard(
@@ -76,13 +94,11 @@ fun WallpaperGridCard(
     modifier: Modifier = Modifier,
     aspectRatio: Float = 0.68f,
 ) {
-    val context = LocalContext.current
-    val model: Any = wallpaper.localFilePath?.takeIf { File(it).exists() }?.let { File(it) }
-        ?: wallpaper.thumbnailUri
+    val model = rememberResolvedArtworkModel(wallpaper.localFilePath, wallpaper.thumbnailUri)
     val isAmoled = remember(wallpaper.id, wallpaper.categoryIds, wallpaper.dominantColor, wallpaper.title) {
         RotationLogic.isAmoledCandidate(wallpaper)
     }
-    val shape = RoundedCornerShape(22.dp)
+    val shape = remember { RoundedCornerShape(22.dp) }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val cardScale by animateFloatAsState(
@@ -412,15 +428,16 @@ fun KromaArtworkImage(
     crossfadeMs: Int = 280,
 ) {
     val context = LocalContext.current
-    SubcomposeAsyncImage(
-        model = ImageRequest.Builder(context)
+    val request = remember(context, model, crossfadeMs) {
+        ImageRequest.Builder(context)
             .data(model)
             .crossfade(crossfadeMs)
-            .build(),
-        contentDescription = contentDescription,
-        contentScale = contentScale,
-        modifier = modifier,
-        loading = {
+            .build()
+    }
+    var imageState by remember(model) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
+
+    Box(modifier = modifier) {
+        if (imageState !is AsyncImagePainter.State.Success && imageState !is AsyncImagePainter.State.Error) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -433,8 +450,15 @@ fun KromaArtworkImage(
                         ),
                     ),
             )
-        },
-        error = {
+        }
+        AsyncImage(
+            model = request,
+            contentDescription = contentDescription,
+            contentScale = contentScale,
+            onState = { imageState = it },
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (imageState is AsyncImagePainter.State.Error) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -468,7 +492,7 @@ fun KromaArtworkImage(
                     )
                 }
             }
-        },
-    )
+        }
+    }
 }
 

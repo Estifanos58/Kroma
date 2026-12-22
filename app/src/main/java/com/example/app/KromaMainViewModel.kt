@@ -75,6 +75,9 @@ data class CollectionRotationPlan(
 object CollectionRotationPlanner {
     fun playlistIdFor(collectionId: String): String = "col_$collectionId"
 
+    fun playlistIdForSlot(collectionId: String, slotId: Int): String =
+        RotationScheduler.slotPlaylistId(playlistIdFor(collectionId), slotId)
+
     fun buildPlan(
         collection: UserCollection,
         items: List<Wallpaper>,
@@ -86,6 +89,7 @@ object CollectionRotationPlanner {
         distinctHomeAndLock: Boolean? = null,
         nowMs: Long = System.currentTimeMillis(),
         fileExists: (String) -> Boolean = { path -> File(path).exists() },
+        slotId: Int? = null,
     ): CollectionRotationPlan {
         val imageItems = items.filter { it.mediaType == MediaType.IMAGE }.distinctBy { it.id }
         val offlineReadyCount = imageItems.count { wp ->
@@ -94,19 +98,25 @@ object CollectionRotationPlanner {
         }
         val onlineOnlyCount = imageItems.size - offlineReadyCount
         val hasNonAmoled = imageItems.any { !RotationLogic.isAmoledCandidate(it) }
-        val playlistId = playlistIdFor(collection.id)
+        val playlistId = if (slotId != null) playlistIdForSlot(collection.id, slotId) else playlistIdFor(collection.id)
 
         val playlist = RotationPlaylist(
             id = playlistId,
             title = collection.name.ifBlank { "Collection Rotation" },
             isShuffle = existingPlaylist?.isShuffle ?: false,
             itemIds = imageItems.map { it.id },
-            excludedIds = emptySet(),
+            excludedIds = existingPlaylist?.excludedIds?.filter { id -> imageItems.any { it.id == id } }?.toSet() ?: emptySet(),
             createdAt = existingPlaylist?.createdAt ?: nowMs,
         )
 
-        val resolvedDistinct = distinctHomeAndLock ?: existingSchedule?.distinctHomeAndLock ?: false
-        val resolvedTarget = if (resolvedDistinct) {
+        val resolvedDistinct = if (slotId != null) {
+            false
+        } else {
+            distinctHomeAndLock ?: existingSchedule?.distinctHomeAndLock ?: false
+        }
+        val resolvedTarget = if (slotId != null) {
+            if (slotId == RotationScheduler.SLOT_LOCK) WallpaperTarget.LOCK else WallpaperTarget.HOME
+        } else if (resolvedDistinct) {
             WallpaperTarget.BOTH
         } else {
             existingSchedule?.target ?: defaultTarget
@@ -858,49 +868,59 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         viewModelScope.launch {
             val items = container.libraryRepository.observeCollectionMedia(collection.id).first()
-            val playlistId = CollectionRotationPlanner.playlistIdFor(collection.id)
-            val existingPlaylist = container.database.playlistDao().getById(playlistId)?.toDomain()
+            val legacyPlaylistId = CollectionRotationPlanner.playlistIdFor(collection.id)
             val now = System.currentTimeMillis()
 
             if (distinctHomeAndLock == true) {
+                val homePlaylistId = CollectionRotationPlanner.playlistIdForSlot(collection.id, RotationScheduler.SLOT_HOME)
+                val lockPlaylistId = CollectionRotationPlanner.playlistIdForSlot(collection.id, RotationScheduler.SLOT_LOCK)
+                val existingHomePlaylist = container.database.playlistDao().getById(homePlaylistId)?.toDomain()
+                    ?: container.database.playlistDao().getById(legacyPlaylistId)?.toDomain()
+                val existingLockPlaylist = container.database.playlistDao().getById(lockPlaylistId)?.toDomain()
+                    ?: container.database.playlistDao().getById(legacyPlaylistId)?.toDomain()
                 val existingHome = container.database.playlistDao().getScheduleById(RotationScheduler.SLOT_HOME)?.toDomain()
                 val existingLock = container.database.playlistDao().getScheduleById(RotationScheduler.SLOT_LOCK)?.toDomain()
                 val homePlan = CollectionRotationPlanner.buildPlan(
                     collection = collection,
                     items = items,
-                    existingPlaylist = existingPlaylist,
+                    existingPlaylist = existingHomePlaylist,
                     existingSchedule = existingHome,
                     defaultTarget = WallpaperTarget.HOME,
                     defaultWifiOnly = settings.value.wifiOnlyDownloads,
                     currentAmoledOnly = settings.value.rotationAmoledOnly,
                     distinctHomeAndLock = false,
                     nowMs = now,
+                    slotId = RotationScheduler.SLOT_HOME,
                 )
                 val lockPlan = CollectionRotationPlanner.buildPlan(
                     collection = collection,
                     items = items,
-                    existingPlaylist = homePlan.playlist,
+                    existingPlaylist = existingLockPlaylist,
                     existingSchedule = existingLock,
                     defaultTarget = WallpaperTarget.LOCK,
                     defaultWifiOnly = settings.value.wifiOnlyDownloads,
                     currentAmoledOnly = settings.value.rotationAmoledOnly,
                     distinctHomeAndLock = false,
                     nowMs = now,
+                    slotId = RotationScheduler.SLOT_LOCK,
                 )
                 if (homePlan.shouldDisableAmoledOnly) {
                     container.settingsRepository.setRotationAmoledOnly(false)
                 }
                 val nextHome = homePlan.schedule.copy(
                     slotId = RotationScheduler.SLOT_HOME,
+                    playlistId = homePlan.playlist.id,
                     target = WallpaperTarget.HOME,
                     distinctHomeAndLock = false,
                 )
                 val nextLock = lockPlan.schedule.copy(
                     slotId = RotationScheduler.SLOT_LOCK,
+                    playlistId = lockPlan.playlist.id,
                     target = WallpaperTarget.LOCK,
                     distinctHomeAndLock = false,
                 )
                 container.database.playlistDao().upsert(homePlan.playlist.toEntity())
+                container.database.playlistDao().upsert(lockPlan.playlist.toEntity())
                 container.database.playlistDao().upsertSchedule(nextHome.toEntity(RotationScheduler.SLOT_HOME))
                 container.database.playlistDao().upsertSchedule(nextLock.toEntity(RotationScheduler.SLOT_LOCK))
                 if (nextHome.enabled && !nextHome.paused) {
@@ -926,6 +946,9 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
 
+            val slotPlaylistId = CollectionRotationPlanner.playlistIdForSlot(collection.id, slotId)
+            val existingPlaylist = container.database.playlistDao().getById(slotPlaylistId)?.toDomain()
+                ?: container.database.playlistDao().getById(legacyPlaylistId)?.toDomain()
             val existingSchedule = container.database.playlistDao().getScheduleById(slotId)?.toDomain()
             val slotDefaultTarget = if (slotId == RotationScheduler.SLOT_LOCK) WallpaperTarget.LOCK else WallpaperTarget.HOME
             val plan = CollectionRotationPlanner.buildPlan(
@@ -936,15 +959,18 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
                 defaultTarget = slotDefaultTarget,
                 defaultWifiOnly = settings.value.wifiOnlyDownloads,
                 currentAmoledOnly = settings.value.rotationAmoledOnly,
-                distinctHomeAndLock = distinctHomeAndLock,
+                distinctHomeAndLock = false,
                 nowMs = now,
+                slotId = slotId,
             )
             if (plan.shouldDisableAmoledOnly) {
                 container.settingsRepository.setRotationAmoledOnly(false)
             }
             val computedSchedule = plan.schedule.copy(
                 slotId = slotId,
-                target = if (distinctHomeAndLock == true) WallpaperTarget.BOTH else slotDefaultTarget,
+                playlistId = plan.playlist.id,
+                target = slotDefaultTarget,
+                distinctHomeAndLock = false,
             )
             container.database.playlistDao().upsert(plan.playlist.toEntity())
             container.database.playlistDao().upsertSchedule(computedSchedule.toEntity(slotId))
@@ -1049,10 +1075,20 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
+            val otherSlotId = if (slotId == RotationScheduler.SLOT_LOCK) RotationScheduler.SLOT_HOME else RotationScheduler.SLOT_LOCK
             val previous = container.database.playlistDao().getScheduleById(slotId)?.toDomain()
+            val otherSchedule = container.database.playlistDao().getScheduleById(otherSlotId)?.toDomain()
+            val ownerSlot = RotationScheduler.ownerSlotForPlaylistId(playlist.id)
+            val mustIsolatePlaylist = otherSchedule?.playlistId == playlist.id || ownerSlot == otherSlotId
+            val isolatedPlaylist = if (mustIsolatePlaylist) {
+                playlist.copy(id = RotationScheduler.slotPlaylistId(playlist.id, slotId))
+            } else {
+                playlist
+            }
             val slotTarget = if (slotId == RotationScheduler.SLOT_LOCK) WallpaperTarget.LOCK else WallpaperTarget.HOME
             val incomingNormalized = schedule.copy(
                 slotId = slotId,
+                playlistId = isolatedPlaylist.id,
                 target = slotTarget,
                 distinctHomeAndLock = false,
             )
@@ -1061,7 +1097,7 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
                 incoming = incomingNormalized,
                 nowMs = now,
             )
-            container.database.playlistDao().upsert(playlist.toEntity())
+            container.database.playlistDao().upsert(isolatedPlaylist.toEntity())
             container.database.playlistDao().upsertSchedule(computedSchedule.toEntity(slotId))
             RotationScheduler.scheduleOrUpdate(getApplication(), computedSchedule, slotId = slotId, nowMs = now)
             val screenLabel = if (slotId == RotationScheduler.SLOT_LOCK) "Lock screen" else "Home screen"
@@ -1161,9 +1197,10 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
     fun saveProviderApiKey(provider: KeyedProviderType, rawKey: String) {
         val configured = container.providerApiKeyStore.setKey(provider, rawKey)
         container.discoveryRepository.resetCircuitBreaker(provider.providerId)
+        refreshAfterProviderKeyChange(provider, removed = !configured)
         toast(
             if (configured) {
-                "${provider.displayName} API key saved securely on this device."
+                "${provider.displayName} API key saved securely. Refreshing feeds…"
             } else {
                 "${provider.displayName} API key removed. Integration disabled."
             },
@@ -1173,21 +1210,66 @@ class KromaMainViewModel(app: Application) : AndroidViewModel(app) {
     fun removeProviderApiKey(provider: KeyedProviderType) {
         container.providerApiKeyStore.removeKey(provider)
         container.discoveryRepository.resetCircuitBreaker(provider.providerId)
+        refreshAfterProviderKeyChange(provider, removed = true)
         toast("${provider.displayName} API key removed. Integration disabled.")
     }
 
+    private fun refreshAfterProviderKeyChange(provider: KeyedProviderType, removed: Boolean) {
+        if (removed) {
+            _ui.update { state ->
+                val filteredExplore = if (state.exploreQuery.providerFilter == provider.providerId) {
+                    emptyList()
+                } else {
+                    state.exploreResults.filterNot { it.providerId == provider.providerId }
+                }
+                state.copy(
+                    featured = state.featured.filterNot { it.providerId == provider.providerId },
+                    latest = state.latest.filterNot { it.providerId == provider.providerId },
+                    exploreResults = filteredExplore,
+                )
+            }
+        }
+        loadHomeFeeds(forceRetry = true)
+        val exploreLoaded = _ui.value.hasLoadedExplore
+        val targetingProvider = _ui.value.exploreQuery.providerFilter == provider.providerId ||
+            _ui.value.exploreQuery.providerFilter == null
+        if (exploreLoaded && targetingProvider) {
+            runExploreSearch(reset = true, forceRetry = true)
+        }
+    }
+
     fun clearCache() {
-        val cleared = container.libraryRepository.clearDisposableCache()
-        refreshStorageStats()
-        toast("Cleared ${com.example.domain.model.formatBytes(cleared)} of disposable cache. Imports untouched.")
+        viewModelScope.launch {
+            val (cleared, cacheBytes, managedBytes) = withContext(Dispatchers.IO) {
+                val clearedBytes = container.libraryRepository.clearDisposableCache()
+                Triple(
+                    clearedBytes,
+                    container.libraryRepository.computeCacheSizeBytes(),
+                    container.libraryRepository.computeManagedStorageBytes(),
+                )
+            }
+            _ui.update {
+                it.copy(
+                    cacheBytes = cacheBytes,
+                    managedStorageBytes = managedBytes,
+                )
+            }
+            toast("Cleared ${com.example.domain.model.formatBytes(cleared)} of disposable cache. Imports untouched.")
+        }
     }
 
     fun refreshStorageStats() {
-        _ui.update {
-            it.copy(
-                cacheBytes = container.libraryRepository.computeCacheSizeBytes(),
-                managedStorageBytes = container.libraryRepository.computeManagedStorageBytes(),
-            )
+        viewModelScope.launch {
+            val (cacheBytes, managedBytes) = withContext(Dispatchers.IO) {
+                container.libraryRepository.computeCacheSizeBytes() to
+                    container.libraryRepository.computeManagedStorageBytes()
+            }
+            _ui.update {
+                it.copy(
+                    cacheBytes = cacheBytes,
+                    managedStorageBytes = managedBytes,
+                )
+            }
         }
     }
 

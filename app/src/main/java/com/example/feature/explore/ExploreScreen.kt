@@ -287,13 +287,14 @@ fun ExploreScreen(
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         EmptyGalleryState(
                             title = when {
+                                hasIssues && issues.all { it.isNotConfigured } -> "API key required"
                                 hasIssues && issues.all { it.isOffline } -> "No internet connection"
                                 hasIssues && issues.any { it.isRateLimited } -> "Sources are resting"
                                 hasIssues -> "Search temporarily unavailable"
                                 else -> "No matching wallpapers"
                             },
                             subtitle = when {
-                                hasIssues -> "Live search could not complete. Retry now or browse your saved Library offline."
+                                hasIssues -> issues.joinToString(" ") { it.message }
                                 else -> "Try broadening your search terms, clearing filters, or switching providers."
                             },
                             actionLabel = if (hasIssues) "Retry search" else "Reset filters",
@@ -396,11 +397,14 @@ fun ExploreScreen(
                         "openverse" to "Openverse",
                         "wikimedia" to "Wikimedia",
                         "nasa" to "NASA",
+                        "smithsonian" to "Smithsonian",
+                        "europeana" to "Europeana",
                     ).forEach { (pid, label) ->
                         FilterChip(
                             selected = query.providerFilter == pid,
                             onClick = { onQueryChange(query.copy(providerFilter = pid, page = 1)) },
                             label = { Text(label) },
+                            modifier = Modifier.testTag("explore_provider_${pid ?: "all"}"),
                         )
                     }
                 }

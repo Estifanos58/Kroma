@@ -213,4 +213,33 @@ class PreviewVsRenderedImageTest {
         blurred.recycle()
         split.recycle()
     }
+
+    @Test
+    fun renderExactCropBitmap_preserveOriginal_keepsFullImageAndAspectRatio() {
+        val src = buildFourQuadrantBitmap(width = 800, height = 400)
+        val spec = WallpaperCropSpec(
+            zoom = 1f,
+            targetWidthPx = 200,
+            targetHeightPx = 400,
+            preserveOriginal = true,
+        )
+        val out = WallpaperApplyManager.renderExactCropBitmap(src, spec, maxDimension = 2560).getOrThrow()
+        assertEquals(800, out.width)
+        assertEquals(400, out.height)
+        assertEquals(Color.RED, out.getPixel(100, 100))
+        assertEquals(Color.GREEN, out.getPixel(700, 100))
+        assertEquals(Color.BLUE, out.getPixel(100, 300))
+        assertEquals(Color.YELLOW, out.getPixel(700, 300))
+
+        // Downscales proportionally without cropping if exceeding maxDimension
+        val capped = WallpaperApplyManager.renderExactCropBitmap(src, spec, maxDimension = 400).getOrThrow()
+        assertEquals(400, capped.width)
+        assertEquals(200, capped.height)
+        assertEquals(Color.RED, capped.getPixel(50, 50))
+        assertEquals(Color.YELLOW, capped.getPixel(350, 150))
+
+        capped.recycle()
+        if (out !== src) out.recycle()
+        src.recycle()
+    }
 }

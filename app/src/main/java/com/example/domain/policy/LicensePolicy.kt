@@ -11,6 +11,10 @@ import java.util.Locale
  */
 object LicensePolicy {
 
+    private val HTTP_SCHEME_REGEX = Regex("(?i)^http://")
+    private val HTML_TAG_REGEX = Regex("<[^>]*>")
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     val ALLOWED_LICENSE_SLUGS: Set<String> = setOf(
         "pdm", "pd", "publicdomain", "public domain", "public domain mark",
         "cc0", "cc-zero", "cc0 1.0",
@@ -28,7 +32,7 @@ object LicensePolicy {
         rightsStatement: String? = null,
         forcePublicDomain: Boolean = false,
     ): LicenseInfo? {
-        val normalized = listOfNotNull(rawSlug, rawName)
+        val normalized = listOfNotNull(rawSlug, rawName, rawUrl)
             .joinToString(" ")
             .lowercase(Locale.US)
             .trim()
@@ -57,11 +61,19 @@ object LicensePolicy {
 
         if (normalized.isEmpty()) return null
 
-        // Reject Non-Commercial or No-Derivatives licenses strictly
-        if (normalized.contains("by-nc") || normalized.contains("noncommercial") || normalized.contains("nc-")) {
+        // Reject Non-Commercial, No-Derivatives, In-Copyright, and uncertain rights statements strictly
+        if (normalized.contains("by-nc") || normalized.contains("noncommercial") || normalized.contains("nc-") || normalized.contains("noc-nc")) {
             return null
         }
         if (normalized.contains("by-nd") || normalized.contains("noderiv") || normalized.contains("-nd")) {
+            return null
+        }
+        if (normalized.contains("rightsstatements.org/vocab/inc") ||
+            normalized.contains("rightsstatements.org/vocab/cne") ||
+            normalized.contains("rightsstatements.org/vocab/und") ||
+            normalized.contains("rightsstatements.org/vocab/noc-cr") ||
+            normalized.contains("rightsstatements.org/vocab/noc-oklr")
+        ) {
             return null
         }
         if (normalized.contains("all rights reserved") || normalized.contains("copyrighted") || normalized.contains("fair use")) {
@@ -69,28 +81,40 @@ object LicensePolicy {
         }
 
         val canonical = when {
-            normalized.contains("cc0") || normalized.contains("zero") -> CanonicalLicense(
+            normalized.contains("cc0") ||
+                normalized.contains("cc-zero") ||
+                normalized.contains("publicdomain/zero/") -> CanonicalLicense(
                 id = "cc0",
                 name = "CC0 1.0 Public Domain",
                 uri = safeUrl.ifEmpty { "https://creativecommons.org/publicdomain/zero/1.0/" },
                 attributionRequired = false,
                 shareAlike = false,
             )
-            normalized.contains("public domain") || normalized.contains("pdm") || normalized == "pd" || normalized.contains("usgov") || normalized.contains("us-gov") -> CanonicalLicense(
+            normalized.contains("public domain") ||
+                normalized.contains("publicdomain/mark/") ||
+                normalized.contains("pdm") ||
+                normalized == "pd" ||
+                normalized.contains("usgov") ||
+                normalized.contains("us-gov") -> CanonicalLicense(
                 id = "pdm",
                 name = "Public Domain",
                 uri = safeUrl.ifEmpty { "https://creativecommons.org/publicdomain/mark/1.0/" },
                 attributionRequired = false,
                 shareAlike = false,
             )
-            normalized.contains("by-sa") || normalized.contains("by sa") -> CanonicalLicense(
+            normalized.contains("by-sa") ||
+                normalized.contains("by sa") ||
+                normalized.contains("/licenses/by-sa/") -> CanonicalLicense(
                 id = "by-sa",
                 name = rawName?.takeIf { it.isNotBlank() } ?: "CC BY-SA",
                 uri = safeUrl.ifEmpty { "https://creativecommons.org/licenses/by-sa/4.0/" },
                 attributionRequired = true,
                 shareAlike = true,
             )
-            normalized == "by" || normalized.contains("cc-by") || normalized.contains("cc by") -> CanonicalLicense(
+            normalized == "by" ||
+                normalized.contains("cc-by") ||
+                normalized.contains("cc by") ||
+                normalized.contains("/licenses/by/") -> CanonicalLicense(
                 id = "by",
                 name = rawName?.takeIf { it.isNotBlank() } ?: "CC BY",
                 uri = safeUrl.ifEmpty { "https://creativecommons.org/licenses/by/4.0/" },
@@ -145,6 +169,10 @@ object LicensePolicy {
         "images-assets.nasa.gov",
         "images-api.nasa.gov",
         "api.openverse.org",
+        "api.europeana.eu",
+        "www.europeana.eu",
+        "ids.si.edu",
+        "collections.si.edu",
         "live.staticflickr.com",
         "images.unsplash.com",
     )
@@ -167,7 +195,7 @@ object LicensePolicy {
                 scheme == "https" -> trimmed
                 scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1") -> trimmed
                 scheme == "http" && httpsUpgradableHosts.any { host == it || host.endsWith(".$it") } -> {
-                    trimmed.replaceFirst(Regex("(?i)^http://"), "https://")
+                    trimmed.replaceFirst(HTTP_SCHEME_REGEX, "https://")
                 }
                 else -> null
             }
@@ -179,14 +207,14 @@ object LicensePolicy {
     fun stripHtml(input: String?): String {
         if (input.isNullOrBlank()) return ""
         return input
-            .replace(Regex("<[^>]*>"), " ")
+            .replace(HTML_TAG_REGEX, " ")
             .replace("&amp;", "&")
             .replace("&quot;", "\"")
             .replace("&#39;", "'")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&nbsp;", " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(WHITESPACE_REGEX, " ")
             .trim()
     }
 

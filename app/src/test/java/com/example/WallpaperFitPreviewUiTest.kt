@@ -151,7 +151,48 @@ class WallpaperFitPreviewUiTest {
     }
 
     @Test
-    fun resetButton_restoresExactPhoneDimensions() {
+    fun defaultModeAndReset_preserveOriginalCanonicalDimensionsWithoutCropping() {
+        var initialSpec: WallpaperCropSpec? = null
+        var afterResetSpec: WallpaperCropSpec? = null
+
+        withTempCanonicalImage { canonicalFile ->
+            composeTestRule.setContent {
+                KromaTheme {
+                    WallpaperFitPreviewScreen(
+                        wallpaper = sampleWallpaper(localPath = canonicalFile.absolutePath),
+                        screenWidthPx = 1080,
+                        screenHeightPx = 2400,
+                        isApplying = false,
+                        statusMessage = null,
+                        isDownloadingOriginal = false,
+                        onBack = {},
+                        onConfirmApply = { _, spec ->
+                            if (initialSpec == null) initialSpec = spec else afterResetSpec = spec
+                        },
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("fit_preview_confirm_button").performClick()
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag("fit_preset_SQUARE_1_1").performClick()
+            composeTestRule.onNodeWithTag("fit_preview_reset_button").performClick()
+            composeTestRule.onNodeWithTag("fit_preview_confirm_button").performClick()
+            composeTestRule.waitForIdle()
+        }
+
+        assertTrue(initialSpec?.isUncroppedOriginal == true)
+        assertEquals(200, initialSpec?.targetWidthPx)
+        assertEquals(400, initialSpec?.targetHeightPx)
+
+        assertTrue(afterResetSpec?.isUncroppedOriginal == true)
+        assertEquals(200, afterResetSpec?.targetWidthPx)
+        assertEquals(400, afterResetSpec?.targetHeightPx)
+    }
+
+    @Test
+    fun explicitExactPreset_switchesToPhoneScreenCropDimensions() {
         var appliedSpec: WallpaperCropSpec? = null
 
         withTempCanonicalImage { canonicalFile ->
@@ -170,12 +211,12 @@ class WallpaperFitPreviewUiTest {
                 }
             }
             composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithTag("fit_preset_SQUARE_1_1").performClick()
-            composeTestRule.onNodeWithTag("fit_preview_reset_button").performClick()
+            composeTestRule.onNodeWithTag("fit_preset_EXACT_PHONE").performClick()
             composeTestRule.onNodeWithTag("fit_preview_confirm_button").performClick()
             composeTestRule.waitForIdle()
         }
 
+        assertEquals(false, appliedSpec?.preserveOriginal)
         assertEquals(1080, appliedSpec?.targetWidthPx)
         assertEquals(2400, appliedSpec?.targetHeightPx)
     }

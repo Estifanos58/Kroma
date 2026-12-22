@@ -106,7 +106,9 @@ fun WallpaperDetailScreen(
     val maxDurationSec = (wallpaper.durationMs / 1000f).coerceIn(5f, 60f)
     var trimRange by remember { mutableStateOf(0f..maxDurationSec) }
 
-    val localFile = wallpaper.localFilePath?.takeIf { File(it).exists() }?.let { File(it) }
+    val localFile = remember(wallpaper.localFilePath) {
+        wallpaper.localFilePath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+    }
     val posterFile = remember(wallpaper.id, wallpaper.mediaType) {
         if (wallpaper.mediaType == MediaType.VIDEO) {
             MediaInspectorAndImporter.posterFileFor(context, wallpaper.id).takeIf { it.exists() }

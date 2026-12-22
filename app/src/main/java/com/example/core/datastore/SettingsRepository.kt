@@ -74,7 +74,7 @@ class SettingsRepository(private val context: Context) {
             preferredCategoryIds = prefs[Keys.PREFERRED_CATEGORIES] ?: emptySet(),
             notificationsDownloads = prefs[Keys.NOTIF_DOWNLOADS] ?: true,
             notificationsDaily = prefs[Keys.NOTIF_DAILY] ?: false,
-            notificationsRotation = prefs[Keys.NOTIF_ROTATION] ?: true,
+            notificationsRotation = prefs[Keys.NOTIF_ROTATION] ?: false,
             quietHoursEnabled = prefs[Keys.QUIET_ENABLED] ?: true,
             quietHoursStart = prefs[Keys.QUIET_START] ?: 22,
             quietHoursEnd = prefs[Keys.QUIET_END] ?: 7,

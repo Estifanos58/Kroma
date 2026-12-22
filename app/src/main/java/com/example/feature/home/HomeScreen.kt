@@ -105,6 +105,7 @@ fun HomeScreen(
             addAll(spaceFeed.take(2))
         }.distinctBy { it.id }.take(5)
     }
+    val latestRows = remember(latest) { latest.chunked(2) }
 
     var activeHero by remember(heroSlides) { mutableStateOf(heroSlides.firstOrNull()) }
     val primaryFallback = MaterialTheme.colorScheme.primary
@@ -430,13 +431,15 @@ fun HomeScreen(
             }
 
             // Latest Discoveries 2-column rows
-            if (latest.isNotEmpty()) {
+            if (latestRows.isNotEmpty()) {
                 item {
                     KromaSectionHeader("Latest Open Media", "Source attribution & licenses included")
                 }
-                val rows = latest.chunked(2)
-                items(rows.size) { rowIdx ->
-                    val pair = rows[rowIdx]
+                items(
+                    count = latestRows.size,
+                    key = { rowIdx -> "latest_${latestRows[rowIdx].first().id}" },
+                ) { rowIdx ->
+                    val pair = latestRows[rowIdx]
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

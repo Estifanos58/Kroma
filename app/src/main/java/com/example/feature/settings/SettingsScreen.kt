@@ -318,7 +318,6 @@ fun SettingsScreen(
             item {
                 SettingsCard("Notifications & Quiet Hours", Icons.Rounded.Notifications) {
                     SettingsSwitch("Download alerts", "Complete & failure updates", settings.notificationsDownloads, onSetNotificationDownloads)
-                    SettingsSwitch("Auto-changer updates", "Alerts when playlist rotates", settings.notificationsRotation, onSetNotificationRotation)
                     SettingsSwitch(
                         title = "Daily wallpaper reminder",
                         subtitle = "Optional discovery prompt (off by default)",

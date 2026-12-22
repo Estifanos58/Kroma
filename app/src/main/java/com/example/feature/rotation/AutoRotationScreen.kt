@@ -131,6 +131,15 @@ fun AutoRotationScreen(
     val activeSlotLabel = if (isLockActive) "Lock Screen" else "Home Screen"
     val activeSlotShort = if (isLockActive) "Lock" else "Home"
 
+    val otherSlotId = if (isLockActive) RotationScheduler.SLOT_HOME else RotationScheduler.SLOT_LOCK
+    val otherSchedule = if (isLockActive) schedule else lockSchedule
+    val visiblePlaylists = remember(playlists, activeSlotId, activeSchedule?.playlistId) {
+        playlists.filter { pl ->
+            val owner = RotationScheduler.ownerSlotForPlaylistId(pl.id)
+            owner == null || owner == activeSlotId || pl.id == activeSchedule?.playlistId
+        }
+    }
+
     val schedulePlaylistMissing = activeSchedule != null &&
         activeSchedule.playlistId.isNotBlank() &&
         playlists.isNotEmpty() &&
@@ -138,24 +147,26 @@ fun AutoRotationScreen(
 
     val activeIdInit = activeSchedule?.playlistId
         ?.takeIf { id -> playlists.any { it.id == id } }
-        ?: playlists.firstOrNull()?.id
-        ?: "default_rotation"
+        ?: visiblePlaylists.firstOrNull()?.id
+        ?: RotationScheduler.slotPlaylistId("default_rotation", activeSlotId)
 
     var selectedPlaylistId by remember(activeSlotId, playlists.size, activeSchedule?.playlistId) {
         mutableStateOf(activeIdInit)
     }
-    val currentPlaylist = playlists.firstOrNull { it.id == selectedPlaylistId } ?: playlists.firstOrNull()
+    val currentPlaylist = playlists.firstOrNull { it.id == selectedPlaylistId }
+        ?: visiblePlaylists.firstOrNull()
+        ?: playlists.firstOrNull()
 
     var playlistTitle by remember(activeSlotId, currentPlaylist?.id) {
         mutableStateOf(currentPlaylist?.title ?: if (amoledOnly) "AMOLED Rotation" else "My Rotation Playlist")
     }
-    val isCollectionPlaylist = currentPlaylist?.id?.startsWith("col_") == true
-    val linkedCollectionId = if (isCollectionPlaylist) currentPlaylist.id.removePrefix("col_") else null
+    val linkedCollectionId = currentPlaylist?.id?.let { RotationScheduler.collectionIdFromPlaylistId(it) }
+    val isCollectionPlaylist = linkedCollectionId != null
 
     var orderedIds by remember(activeSlotId, currentPlaylist?.id, currentPlaylist?.itemIds, localItems.size) {
         val availableIds = localItems.map { it.id }.toSet()
         val existingOrdered = currentPlaylist?.itemIds?.filter { it in availableIds }.orEmpty()
-        if (currentPlaylist?.id?.startsWith("col_") == true) {
+        if (isCollectionPlaylist) {
             mutableStateOf(existingOrdered.distinct())
         } else {
             val missing = localItems.map { it.id }.filter { it !in existingOrdered }
@@ -514,7 +525,7 @@ fun AutoRotationScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "$activeSlotShort Source (${playlists.size.coerceAtLeast(1)})",
+                                text = "$activeSlotShort Source (${visiblePlaylists.size.coerceAtLeast(1)})",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -528,10 +539,11 @@ fun AutoRotationScreen(
                             IconButton(onClick = { showRenameDialog = true }) {
                                 Icon(Icons.Rounded.Edit, contentDescription = "Rename active playlist")
                             }
-                            if (playlists.size > 1 && currentPlaylist != null) {
+                            if (visiblePlaylists.size > 1 && currentPlaylist != null) {
                                 IconButton(
                                     onClick = {
-                                        val nextId = playlists.firstOrNull { it.id != currentPlaylist.id }?.id ?: "default_rotation"
+                                        val nextId = visiblePlaylists.firstOrNull { it.id != currentPlaylist.id }?.id
+                                            ?: RotationScheduler.slotPlaylistId("default_rotation", activeSlotId)
                                         onDeletePlaylist(currentPlaylist.id)
                                         selectedPlaylistId = nextId
                                     },
@@ -548,9 +560,9 @@ fun AutoRotationScreen(
                         }
                     }
 
-                    if (playlists.isNotEmpty()) {
+                    if (visiblePlaylists.isNotEmpty()) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(playlists, key = { it.id }) { pl ->
+                            items(visiblePlaylists, key = { it.id }) { pl ->
                                 val selected = pl.id == (currentPlaylist?.id ?: selectedPlaylistId)
                                 FilterChip(
                                     selected = selected,
@@ -592,8 +604,8 @@ fun AutoRotationScreen(
                         )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(collections, key = { "col_src_${it.id}" }) { col ->
-                                val colPlaylistId = "col_${col.id}"
-                                val selected = currentPlaylist?.id == colPlaylistId
+                                val colPlaylistId = RotationScheduler.slotPlaylistId("col_${col.id}", activeSlotId)
+                                val selected = linkedCollectionId == col.id
                                 FilterChip(
                                     selected = selected,
                                     onClick = {
@@ -677,8 +689,12 @@ fun AutoRotationScreen(
                                                     excludedIds = if (checked) excludedIds - itemId else excludedIds + itemId
                                                 },
                                             )
+                                            val thumbModel = com.example.ui.components.rememberResolvedArtworkModel(
+                                                localFilePath = wp.localFilePath,
+                                                fallbackUri = wp.thumbnailUri,
+                                            )
                                             KromaArtworkImage(
-                                                model = wp.localFilePath?.takeIf { File(it).exists() }?.let { File(it) } ?: wp.thumbnailUri,
+                                                model = thumbModel,
                                                 contentDescription = wp.title,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier
@@ -822,8 +838,16 @@ fun AutoRotationScreen(
                             emptyList()
                         }
                         val finalItemIds = (effectiveIds.ifEmpty { orderedIds } + preservedPendingIds).distinct()
+                        val rawPlaylistId = currentPlaylist?.id ?: selectedPlaylistId
+                        val shouldForkForSlot = otherSchedule?.playlistId == rawPlaylistId ||
+                            RotationScheduler.ownerSlotForPlaylistId(rawPlaylistId) == otherSlotId
+                        val finalPlaylistId = if (shouldForkForSlot) {
+                            RotationScheduler.slotPlaylistId(rawPlaylistId, activeSlotId)
+                        } else {
+                            rawPlaylistId
+                        }
                         val pl = RotationPlaylist(
-                            id = currentPlaylist?.id ?: selectedPlaylistId,
+                            id = finalPlaylistId,
                             title = playlistTitle.ifBlank { "My Rotation Playlist" },
                             isShuffle = shuffle,
                             itemIds = finalItemIds,
@@ -892,8 +916,8 @@ fun AutoRotationScreen(
             },
             confirmButton = {
                 Button(onClick = {
-                    val trimmed = newName.trim().ifBlank { "Playlist ${playlists.size + 1}" }
-                    val newId = "pl_${UUID.randomUUID().toString().take(8)}"
+                    val trimmed = newName.trim().ifBlank { "Playlist ${visiblePlaylists.size + 1}" }
+                    val newId = RotationScheduler.slotPlaylistId("pl_${UUID.randomUUID().toString().take(8)}", activeSlotId)
                     val pl = RotationPlaylist(
                         id = newId,
                         title = trimmed,
@@ -1117,10 +1141,12 @@ private fun ScreenStatusCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                val previewModel = currentWallpaper?.let { wp ->
-                    wp.localFilePath?.takeIf { File(it).exists() }?.let { File(it) }
-                        ?: wp.thumbnailUri.takeIf { it.isNotBlank() }
-                        ?: wp.previewUri.takeIf { it.isNotBlank() }
+                val previewModel = remember(currentWallpaper?.id, currentWallpaper?.localFilePath, currentWallpaper?.thumbnailUri, currentWallpaper?.previewUri) {
+                    currentWallpaper?.let { wp ->
+                        wp.localFilePath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+                            ?: wp.thumbnailUri.takeIf { it.isNotBlank() }
+                            ?: wp.previewUri.takeIf { it.isNotBlank() }
+                    }
                 }
                 if (previewModel != null) {
                     KromaArtworkImage(

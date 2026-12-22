@@ -95,12 +95,13 @@ fun CollectionDetailScreen(
     var showAddDialog by remember { mutableStateOf(false) }
 
     val imageItems = remember(items) { items.filter { it.mediaType == MediaType.IMAGE } }
-    val offlineReadyCount = remember(imageItems) {
-        imageItems.count { wp ->
+    val offlineReadyIds = remember(imageItems) {
+        imageItems.mapNotNull { wp ->
             val p = wp.localFilePath
-            !p.isNullOrBlank() && File(p).exists()
-        }
+            if (!p.isNullOrBlank() && File(p).exists()) wp.id else null
+        }.toSet()
     }
+    val offlineReadyCount = offlineReadyIds.size
     val onlineOnlyCount = (imageItems.size - offlineReadyCount).coerceAtLeast(0)
     val hasNonAmoled = remember(imageItems) {
         imageItems.any { !RotationLogic.isAmoledCandidate(it) }
@@ -303,9 +304,7 @@ fun CollectionDetailScreen(
                 }
             } else {
                 items(items, key = { it.id }) { wp ->
-                    val isOfflineReady = wp.mediaType == MediaType.IMAGE &&
-                        !wp.localFilePath.isNullOrBlank() &&
-                        File(wp.localFilePath).exists()
+                    val isOfflineReady = wp.id in offlineReadyIds
                     CollectionMediaCard(
                         wallpaper = wp,
                         isOfflineReady = isOfflineReady,
@@ -361,8 +360,10 @@ private fun CollectionMediaCard(
     onPreviewAndSet: () -> Unit,
     onRemove: () -> Unit,
 ) {
-    val model: Any = wallpaper.localFilePath?.takeIf { File(it).exists() }?.let { File(it) }
-        ?: wallpaper.thumbnailUri
+    val model = com.example.ui.components.rememberResolvedArtworkModel(
+        localFilePath = wallpaper.localFilePath,
+        fallbackUri = wallpaper.thumbnailUri,
+    )
 
     Surface(
         shape = RoundedCornerShape(22.dp),
@@ -538,8 +539,11 @@ private fun AddItemsToCollectionDialog(
                                     selectedIds = if (isNowChecked) selectedIds + wp.id else selectedIds - wp.id
                                 },
                             )
+                            val candidateLocalFile = remember(wp.localFilePath) {
+                                wp.localFilePath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+                            }
                             KromaArtworkImage(
-                                model = wp.localFilePath?.takeIf { File(it).exists() }?.let { File(it) } ?: wp.thumbnailUri,
+                                model = candidateLocalFile ?: wp.thumbnailUri,
                                 contentDescription = wp.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -549,7 +553,7 @@ private fun AddItemsToCollectionDialog(
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(wp.title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val ready = wp.localFilePath?.let { File(it).exists() } == true
+                                val ready = candidateLocalFile != null
                                 Text(
                                     text = if (ready) "Offline ready" else wp.providerId,
                                     style = MaterialTheme.typography.labelSmall,

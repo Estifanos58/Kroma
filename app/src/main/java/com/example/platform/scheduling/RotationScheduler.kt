@@ -32,7 +32,6 @@ import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperQuery
 import com.example.domain.model.WallpaperTarget
 import com.example.domain.policy.RotationLogic
-import com.example.platform.notification.KromaNotificationHelper
 import com.example.platform.wallpaper.ApplyWallpaperResult
 import com.example.platform.wallpaper.WallpaperApplyManager
 import com.example.platform.widget.KromaWallpaperWidgetProvider
@@ -406,7 +405,6 @@ class WallpaperRotationWorker(
             val screenStateDao = db.screenWallpaperStateDao()
             val settingsRepo = SettingsRepository(appContext)
             val applyManager = WallpaperApplyManager(appContext)
-            val notifications = KromaNotificationHelper(appContext)
             val appContainer = (appContext as? KromaApplication)?.container
             val otherSlotId = if (slotId == RotationScheduler.SLOT_LOCK) RotationScheduler.SLOT_HOME else RotationScheduler.SLOT_LOCK
             val defaultTarget = if (slotId == RotationScheduler.SLOT_LOCK) WallpaperTarget.LOCK else WallpaperTarget.HOME
@@ -516,7 +514,7 @@ class WallpaperRotationWorker(
                             )
                         }
                     },
-                    notifyApplied = { settings, title -> notifications.notifyRotationApplied(settings, title) },
+                    notifyApplied = { _, _ -> },
                     refreshWidget = { title, filePath ->
                         KromaWallpaperWidgetProvider.requestRefresh(appContext, title, filePath)
                     },
@@ -551,8 +549,34 @@ object RotationScheduler {
     const val UNIQUE_ONE_TIME_NAME = "kroma_auto_rotation_now"
     const val TAG_ROTATION = "kroma_wallpaper_rotation"
 
+    private const val SLOT_HOME_PREFIX = "slot_home_"
+    private const val SLOT_LOCK_PREFIX = "slot_lock_"
+
     fun uniqueWorkNameForSlot(slotId: Int): String =
         if (slotId == SLOT_LOCK) UNIQUE_WORK_LOCK else UNIQUE_WORK_HOME
+
+    fun isSlotOwnedPlaylistId(playlistId: String): Boolean =
+        playlistId.startsWith(SLOT_HOME_PREFIX) || playlistId.startsWith(SLOT_LOCK_PREFIX)
+
+    fun ownerSlotForPlaylistId(playlistId: String): Int? = when {
+        playlistId.startsWith(SLOT_HOME_PREFIX) -> SLOT_HOME
+        playlistId.startsWith(SLOT_LOCK_PREFIX) -> SLOT_LOCK
+        else -> null
+    }
+
+    fun basePlaylistId(playlistId: String): String =
+        playlistId.removePrefix(SLOT_HOME_PREFIX).removePrefix(SLOT_LOCK_PREFIX)
+
+    fun slotPlaylistId(baseId: String, slotId: Int): String {
+        val cleanBase = basePlaylistId(baseId)
+        val prefix = if (slotId == SLOT_LOCK) SLOT_LOCK_PREFIX else SLOT_HOME_PREFIX
+        return "$prefix$cleanBase"
+    }
+
+    fun collectionIdFromPlaylistId(playlistId: String): String? {
+        val base = basePlaylistId(playlistId)
+        return if (base.startsWith("col_")) base.removePrefix("col_") else null
+    }
 
     internal fun computeInitialDelayMs(
         schedule: RotationSchedule,

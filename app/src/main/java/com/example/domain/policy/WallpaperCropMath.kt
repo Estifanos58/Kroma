@@ -6,18 +6,40 @@ import kotlin.math.roundToInt
 
 /**
  * Useful aspect presets for framing a wallpaper on phone screens.
+ * [ORIGINAL] preserves the complete source image at its native aspect ratio and safe resolution
+ * with zero cropping unless the user explicitly zooms in or chooses another preset.
  * [EXACT_PHONE] matches the device's real display dimensions pixel-for-pixel.
  */
 enum class CropPreset(val label: String, val ratioWidthToHeight: Float?) {
+    ORIGINAL("Original", null),
     EXACT_PHONE("Exact", null),
     RATIO_9_20("9:20", 9f / 20f),
     RATIO_9_16("9:16", 9f / 16f),
     SQUARE_1_1("1:1", 1f),
     ;
 
-    fun targetDimensions(screenWidthPx: Int, screenHeightPx: Int): Pair<Int, Int> {
+    fun targetDimensions(
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        sourceWidthPx: Int = 0,
+        sourceHeightPx: Int = 0,
+    ): Pair<Int, Int> {
         val w = screenWidthPx.coerceAtLeast(1)
         val h = screenHeightPx.coerceAtLeast(1)
+        if (this == ORIGINAL) {
+            return if (sourceWidthPx > 0 && sourceHeightPx > 0) {
+                WallpaperCropMath.computeOriginalOutputDimensions(
+                    srcWidth = sourceWidthPx,
+                    srcHeight = sourceHeightPx,
+                    maxDimension = WallpaperCropMath.computeSafeMaxDimension(
+                        max(w, sourceWidthPx),
+                        max(h, sourceHeightPx),
+                    ),
+                )
+            } else {
+                w to h
+            }
+        }
         val targetRatio = ratioWidthToHeight ?: return w to h
         val isLandscape = w > h
         val effectiveRatio = if (isLandscape && targetRatio < 1f) 1f / targetRatio else targetRatio
@@ -51,6 +73,7 @@ data class WallpaperCropSpec(
     val targetHeightPx: Int = 2400,
     val dimAmount: Float = 0f,
     val blurAmount: Float = 0f,
+    val preserveOriginal: Boolean = false,
 ) {
     fun clamped(): WallpaperCropSpec = copy(
         zoom = zoom.coerceIn(1f, 4f),
@@ -61,6 +84,9 @@ data class WallpaperCropSpec(
         dimAmount = dimAmount.coerceIn(0f, WallpaperCropMath.MAX_DIM_AMOUNT),
         blurAmount = blurAmount.coerceIn(0f, 1f),
     )
+
+    val isUncroppedOriginal: Boolean
+        get() = preserveOriginal && zoom <= 1.005f
 
     val hasReadabilityEffects: Boolean
         get() = dimAmount > 0.005f || blurAmount > 0.005f
@@ -132,6 +158,7 @@ object WallpaperCropMath {
         zoom: Float,
         normPanX: Float,
         normPanY: Float,
+        fitInside: Boolean = false,
     ): PreviewTransform {
         if (srcWidth <= 0f || srcHeight <= 0f || viewportWidth <= 0f || viewportHeight <= 0f) {
             return PreviewTransform(
@@ -148,7 +175,11 @@ object WallpaperCropMath {
         val clampedPanX = normPanX.coerceIn(-1f, 1f)
         val clampedPanY = normPanY.coerceIn(-1f, 1f)
 
-        val baseScale = max(viewportWidth / srcWidth, viewportHeight / srcHeight)
+        val baseScale = if (fitInside && clampedZoom <= 1.005f) {
+            min(viewportWidth / srcWidth, viewportHeight / srcHeight)
+        } else {
+            max(viewportWidth / srcWidth, viewportHeight / srcHeight)
+        }
         val totalScale = baseScale * clampedZoom
         val displayedWidth = srcWidth * totalScale
         val displayedHeight = srcHeight * totalScale
@@ -204,6 +235,14 @@ object WallpaperCropMath {
         spec: WallpaperCropSpec,
     ): SourceCropRect {
         val safe = spec.clamped()
+        if (safe.isUncroppedOriginal) {
+            return SourceCropRect(
+                left = 0,
+                top = 0,
+                width = srcWidth.coerceAtLeast(1),
+                height = srcHeight.coerceAtLeast(1),
+            )
+        }
         val sW = srcWidth.coerceAtLeast(1).toFloat()
         val sH = srcHeight.coerceAtLeast(1).toFloat()
         val vW = safe.targetWidthPx.toFloat()
@@ -230,6 +269,24 @@ object WallpaperCropMath {
     }
 
     /**
+     * Computes original-aspect output dimensions preserving native resolution without upscaling,
+     * downscaling only if the longest edge exceeds [maxDimension].
+     */
+    fun computeOriginalOutputDimensions(
+        srcWidth: Int,
+        srcHeight: Int,
+        maxDimension: Int = MAX_HIGH_RES_CAP,
+    ): Pair<Int, Int> {
+        val w = srcWidth.coerceAtLeast(1)
+        val h = srcHeight.coerceAtLeast(1)
+        val cap = maxDimension.coerceAtLeast(1)
+        val longest = max(w, h)
+        if (longest <= cap) return w to h
+        val scale = cap.toFloat() / longest.toFloat()
+        return (w * scale).roundToInt().coerceAtLeast(1) to (h * scale).roundToInt().coerceAtLeast(1)
+    }
+
+    /**
      * Computes safe output bitmap dimensions preserving the exact viewport aspect ratio while
      * bounding memory usage to [maxDimension] on the longest edge.
      */
@@ -251,7 +308,7 @@ object WallpaperCropMath {
      * than 1.5x (useful for warning users about soft/low-resolution sources).
      */
     fun isUpscaledWarning(srcWidth: Int, srcHeight: Int, spec: WallpaperCropSpec): Boolean {
-        if (srcWidth <= 0 || srcHeight <= 0) return false
+        if (srcWidth <= 0 || srcHeight <= 0 || spec.isUncroppedOriginal) return false
         val rect = computeSourceCropRect(srcWidth, srcHeight, spec)
         val (outW, outH) = computeOutputDimensions(spec.targetWidthPx, spec.targetHeightPx)
         val scaleX = outW.toFloat() / rect.width.coerceAtLeast(1).toFloat()

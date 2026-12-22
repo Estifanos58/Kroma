@@ -670,4 +670,174 @@ class IndependentRotationRegressionTest {
         composeRule.onNodeWithTag("open_auto_changer_button").performClick()
         assertTrue(openClicked)
     }
+
+    @Test
+    fun collectionRotationPlanner_createsDistinctSlotOwnedPlaylistsForHomeAndLock() {
+        val collection = com.example.domain.model.UserCollection(
+            id = "album_42",
+            name = "Deep Space",
+            description = "",
+            createdAt = baseMs,
+            updatedAt = baseMs,
+            sortOrder = 0,
+            itemCount = 2,
+        )
+        val items = listOf(testWallpaper("a", "A"), testWallpaper("b", "B"))
+        val homePlan = com.example.app.CollectionRotationPlanner.buildPlan(
+            collection = collection,
+            items = items,
+            existingPlaylist = null,
+            existingSchedule = null,
+            defaultTarget = WallpaperTarget.HOME,
+            defaultWifiOnly = true,
+            currentAmoledOnly = false,
+            nowMs = baseMs,
+            fileExists = { true },
+            slotId = RotationScheduler.SLOT_HOME,
+        )
+        val lockPlan = com.example.app.CollectionRotationPlanner.buildPlan(
+            collection = collection,
+            items = items,
+            existingPlaylist = null,
+            existingSchedule = null,
+            defaultTarget = WallpaperTarget.LOCK,
+            defaultWifiOnly = true,
+            currentAmoledOnly = false,
+            nowMs = baseMs,
+            fileExists = { true },
+            slotId = RotationScheduler.SLOT_LOCK,
+        )
+
+        assertTrue(homePlan.playlist.id != lockPlan.playlist.id)
+        assertEquals("album_42", RotationScheduler.collectionIdFromPlaylistId(homePlan.playlist.id))
+        assertEquals("album_42", RotationScheduler.collectionIdFromPlaylistId(lockPlan.playlist.id))
+        assertEquals(RotationScheduler.SLOT_HOME, RotationScheduler.ownerSlotForPlaylistId(homePlan.playlist.id))
+        assertEquals(RotationScheduler.SLOT_LOCK, RotationScheduler.ownerSlotForPlaylistId(lockPlan.playlist.id))
+        assertEquals(WallpaperTarget.HOME, homePlan.schedule.target)
+        assertEquals(WallpaperTarget.LOCK, lockPlan.schedule.target)
+        assertFalse(homePlan.schedule.distinctHomeAndLock)
+        assertFalse(lockPlan.schedule.distinctHomeAndLock)
+    }
+
+    @Test
+    fun autoRotationScreen_editingHomeWhenSharingLegacyPlaylist_forksHomePlaylistLeavingLockUntouched() {
+        val sharedLegacy = RotationPlaylist(
+            id = "col_shared",
+            title = "Shared Album",
+            isShuffle = false,
+            itemIds = listOf("w1", "w2"),
+            excludedIds = emptySet(),
+            createdAt = baseMs,
+        )
+        val homeSchedule = RotationSchedule(
+            slotId = RotationScheduler.SLOT_HOME,
+            playlistId = "col_shared",
+            enabled = true,
+            paused = false,
+            target = WallpaperTarget.HOME,
+            interval = RotationInterval.DAILY,
+            wifiOnlyDownloads = true,
+            batterySavingOnly = true,
+            chargingOnly = false,
+            avoidRecentCount = 3,
+            recentAppliedIds = emptyList(),
+            lastAppliedId = "w1",
+            lastAppliedAt = baseMs,
+            configuredAt = baseMs,
+            nextApproximateRunAt = baseMs + 86_400_000L,
+        )
+        val lockSchedule = homeSchedule.copy(
+            slotId = RotationScheduler.SLOT_LOCK,
+            target = WallpaperTarget.LOCK,
+            interval = RotationInterval.ONE_HOUR,
+            nextApproximateRunAt = baseMs + 3_600_000L,
+        )
+        var savedSlotId: Int? = null
+        var savedPlaylist: RotationPlaylist? = null
+        var savedSchedule: RotationSchedule? = null
+
+        composeRule.setContent {
+            KromaTheme(themeMode = ThemeMode.AMOLED, dynamicColor = false) {
+                AutoRotationScreen(
+                    localItems = listOf(testWallpaper("w1", "One"), testWallpaper("w2", "Two")),
+                    playlists = listOf(sharedLegacy),
+                    schedule = homeSchedule,
+                    lockSchedule = lockSchedule,
+                    nowMsProvider = { baseMs + 1_000L },
+                    amoledOnly = false,
+                    autoFetchAmoled = false,
+                    onSetAmoledOnly = {},
+                    onSetAutoFetchAmoled = {},
+                    onSave = { _, _ -> },
+                    onSaveSlot = { slotId, pl, sch ->
+                        savedSlotId = slotId
+                        savedPlaylist = pl
+                        savedSchedule = sch
+                    },
+                    onDeletePlaylist = {},
+                    onAdvanceNow = {},
+                    onTogglePause = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        // Switch Home from sequential to shuffle and save
+        composeRule.onNodeWithTag("auto_rotation_screen")
+            .performScrollToNode(hasTestTag("auto_rotation_mode_shuffle"))
+        composeRule.onNodeWithTag("auto_rotation_mode_shuffle").performClick()
+
+        composeRule.onNodeWithTag("auto_rotation_screen")
+            .performScrollToNode(hasTestTag("auto_rotation_save_button"))
+        composeRule.onNodeWithTag("auto_rotation_save_button").performClick()
+
+        assertEquals(RotationScheduler.SLOT_HOME, savedSlotId)
+        assertNotNull(savedPlaylist)
+        assertEquals(RotationScheduler.slotPlaylistId("col_shared", RotationScheduler.SLOT_HOME), savedPlaylist!!.id)
+        assertTrue(savedPlaylist!!.isShuffle)
+        assertEquals(savedPlaylist!!.id, savedSchedule!!.playlistId)
+        assertEquals(WallpaperTarget.HOME, savedSchedule!!.target)
+        assertFalse(savedSchedule!!.distinctHomeAndLock)
+        // Lock's legacy playlist object remains untouched (sequential)
+        assertEquals("col_shared", lockSchedule.playlistId)
+        assertFalse(sharedLegacy.isShuffle)
+    }
+
+    @Test
+    fun rotationNotifications_areDisabledAndNeverPosted() {
+        assertFalse(AppSettings().notificationsRotation)
+
+        val helper = com.example.platform.notification.KromaNotificationHelper(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val beforeCount = nm.activeNotifications.size
+        helper.notifyRotationApplied(AppSettings(notificationsRotation = true, quietHoursEnabled = false), "Aurora")
+        assertEquals(beforeCount, nm.activeNotifications.size)
+
+        composeRule.setContent {
+            KromaTheme(themeMode = ThemeMode.AMOLED, dynamicColor = false) {
+                SettingsScreen(
+                    settings = AppSettings(),
+                    schedule = null,
+                    cacheBytes = 0L,
+                    managedStorageBytes = 0L,
+                    communityConfigured = false,
+                    onSetThemeMode = {},
+                    onSetDynamicColor = {},
+                    onSetGridDensity = {},
+                    onSetDownloadQuality = {},
+                    onSetWifiOnly = {},
+                    onSetPreferredTarget = {},
+                    onOpenAutoChanger = {},
+                    onSetNotificationDownloads = {},
+                    onSetNotificationDaily = {},
+                    onSetNotificationRotation = {},
+                    onSetQuietHours = { _, _, _ -> },
+                    onSetParallax = { _, _, _ -> },
+                    onClearCache = {},
+                    onOpenCommunity = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("Auto-changer updates").assertDoesNotExist()
+    }
 }

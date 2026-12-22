@@ -104,7 +104,7 @@ fun WallpaperFitPreviewScreen(
 
     var overlayMode by remember { mutableIntStateOf(1) } // 0 Clean, 1 Home, 2 Lock
     var target by remember { mutableStateOf(WallpaperTarget.BOTH) }
-    var cropPreset by remember { mutableStateOf(CropPreset.EXACT_PHONE) }
+    var cropPreset by remember { mutableStateOf(CropPreset.ORIGINAL) }
     var controlsVisible by remember { mutableStateOf(true) }
 
     var zoom by remember { mutableFloatStateOf(1f) }
@@ -157,10 +157,16 @@ fun WallpaperFitPreviewScreen(
 
     val safeScreenW = screenWidthPx.coerceAtLeast(1)
     val safeScreenH = screenHeightPx.coerceAtLeast(1)
-    val (targetW, targetH) = remember(safeScreenW, safeScreenH, cropPreset) {
-        cropPreset.targetDimensions(safeScreenW, safeScreenH)
+    val (targetW, targetH) = remember(safeScreenW, safeScreenH, cropPreset, srcWidth, srcHeight) {
+        cropPreset.targetDimensions(
+            screenWidthPx = safeScreenW,
+            screenHeightPx = safeScreenH,
+            sourceWidthPx = srcWidth.toInt(),
+            sourceHeightPx = srcHeight.toInt(),
+        )
     }
     val viewportAspectRatio = targetW.toFloat() / targetH.toFloat()
+    val isOriginalMode = cropPreset == CropPreset.ORIGINAL
 
     val currentSpec = WallpaperCropSpec(
         zoom = zoom,
@@ -170,6 +176,7 @@ fun WallpaperFitPreviewScreen(
         targetHeightPx = targetH,
         dimAmount = dimAmount,
         blurAmount = blurAmount,
+        preserveOriginal = isOriginalMode,
     )
     val upscaleWarning = remember(srcWidth, srcHeight, currentSpec) {
         srcWidth > 0f && srcHeight > 0f &&
@@ -228,6 +235,7 @@ fun WallpaperFitPreviewScreen(
                     zoom = zoom,
                     normPanX = normPanX,
                     normPanY = normPanY,
+                    fitInside = isOriginalMode,
                 )
 
                 val displayedWDp = with(density) { transform.displayedWidth.toDp() }
@@ -263,6 +271,7 @@ fun WallpaperFitPreviewScreen(
                                     zoom = nextZoom,
                                     normPanX = normPanX,
                                     normPanY = normPanY,
+                                    fitInside = isOriginalMode,
                                 )
                                 val (nextX, nextY) = WallpaperCropMath.applyPanDelta(
                                     currentNormPanX = normPanX,
@@ -434,7 +443,11 @@ fun WallpaperFitPreviewScreen(
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = "${targetW}×${targetH} · ${"%.2f".format(zoom)}×",
+                            text = if (currentSpec.isUncroppedOriginal) {
+                                "Original · ${targetW}×${targetH}"
+                            } else {
+                                "${targetW}×${targetH} · ${"%.2f".format(zoom)}×"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White,
                         )
@@ -506,7 +519,7 @@ fun WallpaperFitPreviewScreen(
                 onDimChange = { dimAmount = it },
                 onBlurChange = { blurAmount = it },
                 onReset = {
-                    cropPreset = CropPreset.EXACT_PHONE
+                    cropPreset = CropPreset.ORIGINAL
                     zoom = 1f
                     normPanX = 0f
                     normPanY = 0f

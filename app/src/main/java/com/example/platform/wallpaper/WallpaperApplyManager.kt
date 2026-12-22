@@ -98,18 +98,24 @@ class WallpaperApplyManager(private val context: Context) {
             return@withContext ApplyWallpaperResult.Error("Local file not found. Download or import it first.")
         }
         val (screenW, screenH) = getRealScreenSizePx()
+        val defaultPreserveOriginal = cropSpec == null && cropZoom <= 1.005f && panX == 0f && panY == 0f
         val effectiveSpec = (cropSpec ?: WallpaperCropSpec(
             zoom = cropZoom,
             normPanX = panX,
             normPanY = panY,
             targetWidthPx = screenW,
             targetHeightPx = screenH,
+            preserveOriginal = defaultPreserveOriginal,
         )).clamped()
 
-        val maxDim = WallpaperCropMath.computeSafeMaxDimension(
-            effectiveSpec.targetWidthPx,
-            effectiveSpec.targetHeightPx,
-        )
+        val maxDim = if (effectiveSpec.isUncroppedOriginal) {
+            WallpaperCropMath.MAX_HIGH_RES_CAP
+        } else {
+            WallpaperCropMath.computeSafeMaxDimension(
+                effectiveSpec.targetWidthPx,
+                effectiveSpec.targetHeightPx,
+            )
+        }
 
         val decodedResult = decodeBoundedBitmapWithExifResult(file, maxDimension = maxDim)
         val decoded = decodedResult.getOrElse { err ->
@@ -122,7 +128,7 @@ class WallpaperApplyManager(private val context: Context) {
         val finalBitmap = renderedResult.getOrElse { err ->
             decoded.recycle()
             return@withContext ApplyWallpaperResult.Error(
-                "Exact crop rendering failed: ${err.message ?: "insufficient memory or invalid crop bounds"}",
+                "Wallpaper rendering failed: ${err.message ?: "insufficient memory or invalid bounds"}",
             )
         }
 
@@ -137,12 +143,13 @@ class WallpaperApplyManager(private val context: Context) {
             val exactHint = Rect(0, 0, finalBitmap.width, finalBitmap.height)
             runCatching { wallpaperManager.suggestDesiredDimensions(finalBitmap.width, finalBitmap.height) }
 
+            val modeLabel = if (effectiveSpec.isUncroppedOriginal) "original" else "exact fit"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                applyWithFlags(finalBitmap, exactHint, target)
+                applyWithFlags(finalBitmap, exactHint, target, modeLabel)
             } else {
                 wallpaperManager.setBitmap(finalBitmap)
                 ApplyWallpaperResult.Success(
-                    "Applied exact fit wallpaper (${finalBitmap.width}×${finalBitmap.height}).",
+                    "Applied $modeLabel wallpaper (${finalBitmap.width}×${finalBitmap.height}).",
                     WallpaperTarget.HOME,
                 )
             }
@@ -162,6 +169,7 @@ class WallpaperApplyManager(private val context: Context) {
         finalBitmap: Bitmap,
         exactHint: Rect,
         target: WallpaperTarget,
+        modeLabel: String = "original",
     ): ApplyWallpaperResult {
         val sizeTag = "${finalBitmap.width}×${finalBitmap.height}"
         return when (target) {
@@ -170,7 +178,7 @@ class WallpaperApplyManager(private val context: Context) {
                     wallpaperManager.setBitmap(finalBitmap, exactHint, true, WallpaperManager.FLAG_SYSTEM)
                 }
                 if (res.isSuccess) {
-                    ApplyWallpaperResult.Success("Applied exact fit to Home screen ($sizeTag).", WallpaperTarget.HOME)
+                    ApplyWallpaperResult.Success("Applied $modeLabel to Home screen ($sizeTag).", WallpaperTarget.HOME)
                 } else {
                     ApplyWallpaperResult.Error(res.exceptionOrNull()?.message ?: "Failed to apply Home screen wallpaper.")
                 }
@@ -180,7 +188,7 @@ class WallpaperApplyManager(private val context: Context) {
                     wallpaperManager.setBitmap(finalBitmap, exactHint, true, WallpaperManager.FLAG_LOCK)
                 }
                 if (res.isSuccess) {
-                    ApplyWallpaperResult.Success("Applied exact fit to Lock screen ($sizeTag).", WallpaperTarget.LOCK)
+                    ApplyWallpaperResult.Success("Applied $modeLabel to Lock screen ($sizeTag).", WallpaperTarget.LOCK)
                 } else {
                     // Do NOT silently overwrite the Home screen when the user explicitly chose Lock only.
                     ApplyWallpaperResult.Error(
@@ -199,7 +207,7 @@ class WallpaperApplyManager(private val context: Context) {
                 }
                 if (combined.isSuccess) {
                     return ApplyWallpaperResult.Success(
-                        "Applied exact fit to Home & Lock screens ($sizeTag).",
+                        "Applied $modeLabel to Home & Lock screens ($sizeTag).",
                         WallpaperTarget.BOTH,
                     )
                 }
@@ -212,7 +220,7 @@ class WallpaperApplyManager(private val context: Context) {
                 }
                 when {
                     homeRes.isSuccess && lockRes.isSuccess -> ApplyWallpaperResult.Success(
-                        "Applied exact fit to Home & Lock screens ($sizeTag).",
+                        "Applied $modeLabel to Home & Lock screens ($sizeTag).",
                         WallpaperTarget.BOTH,
                     )
                     homeRes.isSuccess -> ApplyWallpaperResult.Success(
@@ -379,28 +387,48 @@ class WallpaperApplyManager(private val context: Context) {
         fun renderExactCropBitmap(
             decoded: Bitmap,
             spec: WallpaperCropSpec,
-            maxDimension: Int = WallpaperCropMath.computeSafeMaxDimension(spec.targetWidthPx, spec.targetHeightPx),
+            maxDimension: Int = if (spec.isUncroppedOriginal) {
+                WallpaperCropMath.MAX_HIGH_RES_CAP
+            } else {
+                WallpaperCropMath.computeSafeMaxDimension(spec.targetWidthPx, spec.targetHeightPx)
+            },
         ): Result<Bitmap> {
             val safeSpec = spec.clamped()
             if (decoded.isRecycled || decoded.width <= 0 || decoded.height <= 0) {
                 return Result.failure(IllegalArgumentException("Source bitmap is invalid or empty."))
             }
-            val cropRect = WallpaperCropMath.computeSourceCropRect(
-                srcWidth = decoded.width,
-                srcHeight = decoded.height,
-                spec = safeSpec,
-            )
-            val cropped = try {
-                Bitmap.createBitmap(decoded, cropRect.left, cropRect.top, cropRect.width, cropRect.height)
-            } catch (e: Throwable) {
-                return Result.failure(IllegalStateException("Crop failed: ${e.message}", e))
-            }
 
-            val (outW, outH) = WallpaperCropMath.computeOutputDimensions(
-                targetWidthPx = safeSpec.targetWidthPx,
-                targetHeightPx = safeSpec.targetHeightPx,
-                maxDimension = maxDimension,
-            )
+            val cropped: Bitmap
+            val outW: Int
+            val outH: Int
+            if (safeSpec.isUncroppedOriginal) {
+                cropped = decoded
+                val dims = WallpaperCropMath.computeOriginalOutputDimensions(
+                    srcWidth = decoded.width,
+                    srcHeight = decoded.height,
+                    maxDimension = maxDimension,
+                )
+                outW = dims.first
+                outH = dims.second
+            } else {
+                val cropRect = WallpaperCropMath.computeSourceCropRect(
+                    srcWidth = decoded.width,
+                    srcHeight = decoded.height,
+                    spec = safeSpec,
+                )
+                cropped = try {
+                    Bitmap.createBitmap(decoded, cropRect.left, cropRect.top, cropRect.width, cropRect.height)
+                } catch (e: Throwable) {
+                    return Result.failure(IllegalStateException("Crop failed: ${e.message}", e))
+                }
+                val dims = WallpaperCropMath.computeOutputDimensions(
+                    targetWidthPx = safeSpec.targetWidthPx,
+                    targetHeightPx = safeSpec.targetHeightPx,
+                    maxDimension = maxDimension,
+                )
+                outW = dims.first
+                outH = dims.second
+            }
 
             val fitted = if (cropped.width != outW || cropped.height != outH) {
                 try {
@@ -458,18 +486,27 @@ class WallpaperApplyManager(private val context: Context) {
                 }
                 val w = target.width
                 val h = target.height
-                val pixels = IntArray(w * h)
-                target.getPixels(pixels, 0, w, 0, 0, w, h)
                 val keepFactor = (1f - safeDim).coerceIn(0f, 1f)
-                for (i in pixels.indices) {
-                    val c = pixels[i]
-                    val a = (c ushr 24) and 0xFF
-                    val r = (((c ushr 16) and 0xFF) * keepFactor).toInt().coerceIn(0, 255)
-                    val g = (((c ushr 8) and 0xFF) * keepFactor).toInt().coerceIn(0, 255)
-                    val b = ((c and 0xFF) * keepFactor).toInt().coerceIn(0, 255)
-                    pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                val lut = IntArray(256) { (it * keepFactor).toInt().coerceIn(0, 255) }
+                // Process in bounded strips so 4K bitmaps use ~256 KB scratch instead of ~44 MB.
+                val stripHeight = (65_536 / w.coerceAtLeast(1)).coerceIn(1, h.coerceAtLeast(1))
+                val buffer = IntArray(w * stripHeight)
+                var y = 0
+                while (y < h) {
+                    val rows = (h - y).coerceAtMost(stripHeight)
+                    val count = w * rows
+                    target.getPixels(buffer, 0, w, 0, y, w, rows)
+                    for (i in 0 until count) {
+                        val c = buffer[i]
+                        val a = c and -0x1000000
+                        val r = lut[(c ushr 16) and 0xFF]
+                        val g = lut[(c ushr 8) and 0xFF]
+                        val b = lut[c and 0xFF]
+                        buffer[i] = a or (r shl 16) or (g shl 8) or b
+                    }
+                    target.setPixels(buffer, 0, w, 0, y, w, rows)
+                    y += rows
                 }
-                target.setPixels(pixels, 0, w, 0, 0, w, h)
                 return target
             }
             return blurred

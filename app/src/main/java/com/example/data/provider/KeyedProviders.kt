@@ -7,6 +7,7 @@ import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperQuery
 import com.example.domain.policy.LicensePolicy
 import retrofit2.http.GET
+import retrofit2.http.Header
 import retrofit2.http.Query
 
 interface SmithsonianApi {
@@ -19,7 +20,15 @@ interface SmithsonianApi {
     ): SmithsonianResponse
 }
 
-data class SmithsonianResponse(val response: SmithsonianBody? = null)
+data class SmithsonianResponse(
+    val response: SmithsonianBody? = null,
+    val status: Int? = null,
+    val error: SmithsonianError? = null,
+)
+data class SmithsonianError(
+    val code: String? = null,
+    val message: String? = null,
+)
 data class SmithsonianBody(val rows: List<SmithsonianRow> = emptyList(), val rowCount: Int = 0)
 data class SmithsonianRow(val id: String = "", val title: String = "", val content: SmithsonianContent? = null)
 data class SmithsonianContent(val descriptiveNonRepeating: SmithsonianDesc? = null)
@@ -70,6 +79,21 @@ class SmithsonianProvider(
         }
         val start = (query.page - 1).coerceAtLeast(0) * query.pageSize
         val res = api.search(query = query.text.ifBlank { "painting" }, apiKey = apiKey, rows = query.pageSize, start = start)
+        val upstreamError = res.error?.message?.takeIf { it.isNotBlank() }
+        if (upstreamError != null) {
+            return ProviderPage(
+                items = emptyList(),
+                page = query.page,
+                hasMore = false,
+                providerId = providerId,
+                errors = listOf(
+                    ProviderIssue(
+                        providerId = providerId,
+                        message = "Smithsonian: ${sanitizeErrorMessage(upstreamError, apiKey)}",
+                    ),
+                ),
+            )
+        }
         val rows = res.response?.rows.orEmpty()
         val items = rows.mapNotNull { row ->
             val media = row.content?.descriptiveNonRepeating?.online_media?.media
@@ -107,7 +131,7 @@ class SmithsonianProvider(
 interface EuropeanaApi {
     @GET("record/v2/search.json")
     suspend fun search(
-        @Query("wskey") apiKey: String,
+        @Header("X-Api-Key") apiKey: String,
         @Query("query") query: String,
         @Query("reusability") reusability: String = "open",
         @Query("media") media: Boolean = true,
@@ -116,7 +140,14 @@ interface EuropeanaApi {
     ): EuropeanaResponse
 }
 
-data class EuropeanaResponse(val items: List<EuropeanaItem> = emptyList(), val totalResults: Int = 0)
+data class EuropeanaResponse(
+    val success: Boolean? = null,
+    val error: String? = null,
+    val message: String? = null,
+    val itemsCount: Int? = null,
+    val items: List<EuropeanaItem> = emptyList(),
+    val totalResults: Int = 0,
+)
 data class EuropeanaItem(
     val id: String = "",
     val title: List<String>? = null,
@@ -160,15 +191,38 @@ class EuropeanaProvider(
         }
         val start = (query.page - 1).coerceAtLeast(0) * query.pageSize + 1
         val res = api.search(apiKey = apiKey, query = query.text.ifBlank { "architecture" }, rows = query.pageSize, start = start)
+        if (res.success == false || !res.error.isNullOrBlank()) {
+            val detail = listOfNotNull(res.error?.takeIf { it.isNotBlank() }, res.message?.takeIf { it.isNotBlank() })
+                .joinToString(" — ")
+                .ifBlank { "Request rejected by Europeana API." }
+            return ProviderPage(
+                items = emptyList(),
+                page = query.page,
+                hasMore = false,
+                providerId = providerId,
+                errors = listOf(
+                    ProviderIssue(
+                        providerId = providerId,
+                        message = "Europeana: ${sanitizeErrorMessage(detail, apiKey)}",
+                    ),
+                ),
+            )
+        }
         val items = res.items.mapNotNull { item ->
-            val rightsUrl = item.rights?.firstOrNull() ?: return@mapNotNull null
-            val license = LicensePolicy.evaluate(
-                rawSlug = rightsUrl,
-                rawName = null,
-                rawUrl = rightsUrl,
-                creator = item.dcCreator?.firstOrNull(),
-                title = item.title?.firstOrNull(),
-            ) ?: return@mapNotNull null
+            val rightsEntries = item.rights.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }
+            if (rightsEntries.isEmpty()) return@mapNotNull null
+            val evaluated = rightsEntries.map { entry ->
+                LicensePolicy.evaluate(
+                    rawSlug = entry,
+                    rawName = null,
+                    rawUrl = entry,
+                    creator = item.dcCreator?.firstOrNull(),
+                    title = item.title?.firstOrNull(),
+                )
+            }
+            // Conservatively exclude items if any rights entry is restricted/unverifiable.
+            if (evaluated.any { it == null }) return@mapNotNull null
+            val license = evaluated.firstOrNull() ?: return@mapNotNull null
             val preview = LicensePolicy.normalizeMediaUrl(item.edmPreview?.firstOrNull()) ?: return@mapNotNull null
             val original = LicensePolicy.normalizeMediaUrl(item.edmIsShownBy?.firstOrNull()) ?: preview
             Wallpaper(
@@ -190,4 +244,11 @@ class EuropeanaProvider(
     }
 
     override suspend fun getDetails(providerItemId: String): Wallpaper? = null
+}
+
+private val KEYED_WHITESPACE_REGEX = Regex("\\s+")
+
+private fun sanitizeErrorMessage(raw: String, apiKey: String): String {
+    val scrubbed = if (apiKey.isNotBlank()) raw.replace(apiKey, "[redacted]") else raw
+    return scrubbed.replace(KEYED_WHITESPACE_REGEX, " ").trim().take(180)
 }

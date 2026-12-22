@@ -41,6 +41,7 @@ object NetworkClientFactory {
                 level = HttpLoggingInterceptor.Level.BASIC
                 redactHeader("Authorization")
                 redactHeader("apikey")
+                redactHeader("X-Api-Key")
             }
             builder.addInterceptor(logger)
         }

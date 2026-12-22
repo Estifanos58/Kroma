@@ -174,4 +174,51 @@ class WallpaperCropMathTest {
         assertFalse(WallpaperCropMath.aspectRatioMatch(2400, 1080, 1080, 2400))
         assertFalse(WallpaperCropMath.aspectRatioMatch(0, 100, 100, 100))
     }
+
+    @Test
+    fun originalPreset_preservesFullImageAspectAndResolutionWithoutUpscalingOrCropping() {
+        // 4K landscape on portrait phone keeps full 3840x2160 uncropped
+        assertEquals(3840 to 2160, CropPreset.ORIGINAL.targetDimensions(1080, 2400, 3840, 2160))
+        // Smaller image is never upscaled
+        assertEquals(1200 to 800, CropPreset.ORIGINAL.targetDimensions(1080, 2400, 1200, 800))
+        // Oversized 8K image downscales proportionally to MAX_HIGH_RES_CAP
+        val (cappedW, cappedH) = CropPreset.ORIGINAL.targetDimensions(1080, 2400, 8000, 4000)
+        assertEquals(WallpaperCropMath.MAX_HIGH_RES_CAP, cappedW)
+        assertEquals(WallpaperCropMath.MAX_HIGH_RES_CAP / 2, cappedH)
+
+        val originalSpec = WallpaperCropSpec(
+            zoom = 1f,
+            targetWidthPx = 1080,
+            targetHeightPx = 2400,
+            preserveOriginal = true,
+        )
+        val rect = WallpaperCropMath.computeSourceCropRect(4000, 2000, originalSpec)
+        assertEquals(0, rect.left)
+        assertEquals(0, rect.top)
+        assertEquals(4000, rect.width)
+        assertEquals(2000, rect.height)
+        assertFalse(WallpaperCropMath.isUpscaledWarning(500, 300, originalSpec))
+
+        // Fit-inside preview shows complete landscape image inside portrait viewport with zero overflow
+        val fit = WallpaperCropMath.computePreviewTransform(
+            srcWidth = 4000f,
+            srcHeight = 2000f,
+            viewportWidth = 1000f,
+            viewportHeight = 2000f,
+            zoom = 1f,
+            normPanX = 0f,
+            normPanY = 0f,
+            fitInside = true,
+        )
+        assertEquals(1000f, fit.displayedWidth, 0.5f)
+        assertEquals(500f, fit.displayedHeight, 0.5f)
+        assertEquals(0f, fit.maxOverflowX, 0.5f)
+        assertEquals(0f, fit.maxOverflowY, 0.5f)
+
+        // Explicitly zooming >1x switches into cropping mode
+        val zoomedSpec = originalSpec.copy(zoom = 2f)
+        assertFalse(zoomedSpec.isUncroppedOriginal)
+        val zoomedRect = WallpaperCropMath.computeSourceCropRect(4000, 2000, zoomedSpec)
+        assertTrue(zoomedRect.width < 4000)
+    }
 }

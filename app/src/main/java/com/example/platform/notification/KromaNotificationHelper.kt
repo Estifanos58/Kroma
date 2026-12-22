@@ -96,13 +96,8 @@ class KromaNotificationHelper(private val context: Context) {
     }
 
     fun notifyRotationApplied(settings: AppSettings, title: String) {
-        if (!canNotify(settings, settings.notificationsRotation)) return
-        post(
-            channelId = CHANNEL_ROTATION,
-            id = 4001,
-            title = "Wallpaper rotated",
-            body = "Now showing \"$title\".",
-        )
+        // Wallpaper change notifications are disabled; clear any previously posted alert.
+        runCatching { NotificationManagerCompat.from(context).cancel(4001) }
     }
 
     private fun post(channelId: String, id: Int, title: String, body: String) {
