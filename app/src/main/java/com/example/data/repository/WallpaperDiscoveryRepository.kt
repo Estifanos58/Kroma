@@ -115,6 +115,8 @@ class WallpaperDiscoveryRepository(
         }
 
         val completedPages = mutableListOf<ProviderPage<Wallpaper>>()
+        val emittedItems = mutableListOf<Wallpaper>()
+        val emittedIds = mutableSetOf<String>()
         val emitMutex = Mutex()
 
         coroutineScope {
@@ -163,8 +165,11 @@ class WallpaperDiscoveryRepository(
                         throw ce
                     }
 
+                    val newFiltered = withContext(Dispatchers.Default) {
+                        DiscoveryLogic.filterAndSortRemote(page.items, query)
+                    }
                     val newEntities = withContext(Dispatchers.Default) {
-                        DiscoveryLogic.filterAndSortRemote(page.items, query).map { it.toEntity() }
+                        newFiltered.map { it.toEntity() }
                     }
                     if (newEntities.isNotEmpty()) {
                         withContext(Dispatchers.IO) {
@@ -174,14 +179,17 @@ class WallpaperDiscoveryRepository(
 
                     emitMutex.withLock {
                         completedPages += page
+                        newFiltered.forEach { item ->
+                            if (emittedIds.add(item.id)) {
+                                emittedItems += item
+                            }
+                        }
                         val isFinal = completedPages.size == targets.size
-                        val merged = mutableListOf<Wallpaper>()
                         val issues = initialIssues.toMutableList()
                         var hasMore = false
                         var anySucceeded = false
                         completedPages.forEach { p ->
                             if (p.errors.isEmpty()) anySucceeded = true
-                            merged += p.items
                             issues += p.errors
                             if (p.hasMore) hasMore = true
                         }
@@ -190,13 +198,9 @@ class WallpaperDiscoveryRepository(
                         } else {
                             issues
                         }
-                        val filtered = withContext(Dispatchers.Default) {
-                            val interleaved = interleaveByProvider(merged)
-                            DiscoveryLogic.filterAndSortRemote(interleaved, query)
-                        }
                         send(
                             ProviderPage(
-                                items = filtered,
+                                items = emittedItems.toList(),
                                 page = query.page,
                                 hasMore = hasMore,
                                 providerId = query.providerFilter ?: "aggregated",

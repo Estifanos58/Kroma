@@ -52,6 +52,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +70,7 @@ import com.example.domain.model.LocalMedia
 import com.example.domain.model.UserCollection
 import com.example.domain.model.Wallpaper
 import com.example.domain.model.formatBytes
+import com.example.domain.policy.RotationLogic
 import com.example.ui.components.EmptyGalleryState
 import com.example.ui.components.KromaAmbientBackdrop
 import com.example.ui.components.KromaArtworkImage
@@ -109,7 +112,8 @@ fun LibraryScreen(
     modifier: Modifier = Modifier,
 ) {
     val tabs = listOf("Favorites", "Imports", "Downloads", "Collections", "History")
-    var tab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, tabs.lastIndex)) }
+    var tab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, tabs.lastIndex)) }
+    val subTabStateHolder = rememberSaveableStateHolder()
     var showCreateColDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf<LocalMedia?>(null) }
 
@@ -217,7 +221,8 @@ fun LibraryScreen(
 
             Spacer(Modifier.height(6.dp))
 
-            when (tab) {
+            subTabStateHolder.SaveableStateProvider(key = tab) {
+                when (tab) {
                 0 -> WallpaperGridTab(
                     items = favorites,
                     favoriteIds = favoriteIds,
@@ -505,6 +510,7 @@ fun LibraryScreen(
                     }
                 }
             }
+            }
         }
     }
 
@@ -558,6 +564,9 @@ private fun WallpaperGridTab(
     if (items.isEmpty()) {
         EmptyGalleryState(title = emptyTitle, subtitle = emptySubtitle)
     } else {
+        val amoledIds = remember(items) {
+            items.filterTo(mutableListOf()) { RotationLogic.isAmoledCandidate(it) }.mapTo(HashSet()) { it.id }
+        }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(160.dp),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
@@ -571,6 +580,7 @@ private fun WallpaperGridTab(
                     onClick = { onClick(wp) },
                     onToggleFavorite = { onToggleFavorite(wp) },
                     thumbnailSizePx = 384,
+                    isAmoled = wp.id in amoledIds,
                 )
             }
         }

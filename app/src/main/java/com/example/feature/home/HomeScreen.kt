@@ -37,13 +37,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -55,6 +58,7 @@ import com.example.domain.model.WallpaperCategories
 import com.example.domain.model.WallpaperCategory
 import com.example.domain.policy.DominantColorBucket
 import com.example.domain.policy.DominantColorHelper
+import com.example.domain.policy.RotationLogic
 import com.example.ui.components.EmptyGalleryState
 import com.example.ui.components.IssueBanner
 import com.example.ui.components.KromaAmbientBackdrop
@@ -101,6 +105,13 @@ fun HomeScreen(
     onPreviewAndSet: (Wallpaper) -> Unit,
     onToggleFavorite: (Wallpaper) -> Unit,
     showAmbientBackdrop: Boolean = true,
+    amoledIds: Set<String> = remember(featured, latest, spaceFeed) {
+        buildSet {
+            featured.forEach { if (RotationLogic.isAmoledCandidate(it)) add(it.id) }
+            latest.forEach { if (RotationLogic.isAmoledCandidate(it)) add(it.id) }
+            spaceFeed.forEach { if (RotationLogic.isAmoledCandidate(it)) add(it.id) }
+        }
+    },
     modifier: Modifier = Modifier,
 ) {
     val heroSlides = remember(dailyWallpaper, featured, spaceFeed) {
@@ -112,20 +123,32 @@ fun HomeScreen(
     }
     val latestRows = remember(latest) { latest.chunked(2) }
 
-    var activeHero by remember(heroSlides) { mutableStateOf(heroSlides.firstOrNull()) }
+    val activeHeroState = remember { mutableStateOf(heroSlides.firstOrNull()) }
+    LaunchedEffect(heroSlides) {
+        val currentId = activeHeroState.value?.id
+        if (currentId == null || heroSlides.none { it.id == currentId }) {
+            activeHeroState.value = heroSlides.firstOrNull()
+        }
+    }
     val primaryFallback = MaterialTheme.colorScheme.primary
-    val ambientAccent = remember(activeHero, primaryFallback) {
-        val hex = activeHero?.dominantColor
-        val parsed = DominantColorHelper.parseRgb(hex)
-        when {
-            parsed != null -> Color(parsed.first, parsed.second, parsed.third)
-            else -> activeHero?.categoryIds?.firstNotNullOfOrNull { id ->
-                WallpaperCategories.findById(id)?.accentHex?.let { Color(it) }
-            } ?: primaryFallback
+    val ambientAccentState = remember(primaryFallback) {
+        derivedStateOf {
+            val hero = activeHeroState.value
+            val parsed = DominantColorHelper.parseRgb(hero?.dominantColor)
+            when {
+                parsed != null -> Color(parsed.first, parsed.second, parsed.third)
+                else -> hero?.categoryIds?.firstNotNullOfOrNull { id ->
+                    WallpaperCategories.findById(id)?.accentHex?.let { Color(it) }
+                } ?: primaryFallback
+            }
         }
     }
 
-    KromaAmbientBackdrop(modifier = modifier, accentColor = ambientAccent, enabled = showAmbientBackdrop) {
+    HomeBackdropContainer(
+        modifier = modifier,
+        accentState = ambientAccentState,
+        enabled = showAmbientBackdrop,
+    ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -153,12 +176,7 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(ambientAccent),
-                            )
+                            HomeHeaderAccentDot(accentState = ambientAccentState)
                             Text(
                                 text = "Openverse · Wikimedia · NASA",
                                 style = MaterialTheme.typography.labelSmall,
@@ -282,7 +300,7 @@ fun HomeScreen(
                         slides = heroSlides,
                         onWallpaperClick = onWallpaperClick,
                         onPreviewAndSet = onPreviewAndSet,
-                        onActiveSlideChanged = { activeHero = it },
+                        onActiveSlideChanged = { activeHeroState.value = it },
                     )
                 }
             }
@@ -366,6 +384,7 @@ fun HomeScreen(
                                 onClick = { onWallpaperClick(wp) },
                                 onToggleFavorite = { onToggleFavorite(wp) },
                                 thumbnailSizePx = 384,
+                                isAmoled = wp.id in amoledIds,
                                 modifier = Modifier.width(182.dp),
                             )
                         }
@@ -390,6 +409,7 @@ fun HomeScreen(
                                 onToggleFavorite = { onToggleFavorite(wp) },
                                 aspectRatio = 1.32f,
                                 thumbnailSizePx = 480,
+                                isAmoled = wp.id in amoledIds,
                                 modifier = Modifier.width(256.dp),
                             )
                         }
@@ -467,6 +487,7 @@ fun HomeScreen(
                                 onClick = { onWallpaperClick(wp) },
                                 onToggleFavorite = { onToggleFavorite(wp) },
                                 thumbnailSizePx = 384,
+                                isAmoled = wp.id in amoledIds,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -500,4 +521,29 @@ fun HomeScreen(
             }
         }
     }
+}
+
+@Composable
+private fun HomeBackdropContainer(
+    accentState: State<Color>,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    if (enabled) {
+        KromaAmbientBackdrop(modifier = modifier, accentColor = accentState.value, enabled = true, content = content)
+    } else {
+        Box(modifier = modifier.fillMaxSize()) { content() }
+    }
+}
+
+@Composable
+private fun HomeHeaderAccentDot(accentState: State<Color>) {
+    Box(
+        modifier = Modifier
+            .size(7.dp)
+            .drawBehind {
+                drawCircle(color = accentState.value)
+            },
+    )
 }

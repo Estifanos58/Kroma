@@ -69,6 +69,7 @@ import com.example.domain.model.LiveWallpaperMode
 import com.example.domain.model.MediaType
 import com.example.domain.model.UserCollection
 import com.example.domain.model.Wallpaper
+import com.example.domain.policy.RotationLogic
 import com.example.platform.livewallpaper.KromaLiveWallpaperService
 import com.example.platform.media.MediaInspectorAndImporter
 import com.example.ui.components.KromaGlassCard
@@ -418,6 +419,9 @@ fun WallpaperDetailScreen(
             }
 
             if (similarItems.isNotEmpty()) {
+                val similarAmoledIds = remember(similarItems) {
+                    similarItems.filterTo(mutableListOf()) { RotationLogic.isAmoledCandidate(it) }.mapTo(HashSet()) { it.id }
+                }
                 Text("More like this", style = MaterialTheme.typography.titleMedium)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(similarItems, key = { "sim_${it.id}" }, contentType = { "similar_card" }) { sim ->
@@ -426,6 +430,7 @@ fun WallpaperDetailScreen(
                             isFavorite = false,
                             onClick = { onSelectSimilar(sim) },
                             onToggleFavorite = {},
+                            isAmoled = sim.id in similarAmoledIds,
                             modifier = Modifier.width(142.dp),
                         )
                     }

@@ -41,6 +41,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,22 +85,22 @@ fun rememberParallaxSensorType(): ParallaxSensorType {
 }
 
 @Composable
-private fun rememberLiveParallaxTilt(
+private fun rememberLiveParallaxTiltState(
     enabled: Boolean,
     batterySaver: Boolean,
     intensity: Float,
     sensorType: ParallaxSensorType,
     isActive: Boolean = true,
-): Pair<Float, Float> {
+): State<ParallaxMotionState> {
     val context = LocalContext.current
-    var motionState by remember { mutableStateOf(ParallaxMotionState()) }
+    val motionState = remember { mutableStateOf(ParallaxMotionState()) }
     val active = isActive &&
         ParallaxMath.isMotionActive(enabled, batterySaver, intensity) &&
         sensorType != ParallaxSensorType.NONE
 
     DisposableEffect(context, active, sensorType, intensity) {
         if (!active) {
-            motionState = ParallaxMotionState()
+            motionState.value = ParallaxMotionState()
             return@DisposableEffect onDispose { }
         }
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -113,9 +115,9 @@ private fun rememberLiveParallaxTilt(
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent?) {
                 if (event == null || event.values.size < 2) return
-                motionState = if (sensorType == ParallaxSensorType.GYROSCOPE) {
+                motionState.value = if (sensorType == ParallaxSensorType.GYROSCOPE) {
                     ParallaxMath.integrateGyroscope(
-                        state = motionState,
+                        state = motionState.value,
                         angularRateX = event.values[0],
                         angularRateY = event.values[1],
                         timestampNs = event.timestamp,
@@ -123,7 +125,7 @@ private fun rememberLiveParallaxTilt(
                     )
                 } else {
                     ParallaxMath.smoothAccelerometer(
-                        state = motionState,
+                        state = motionState.value,
                         accelX = event.values[0],
                         accelY = event.values[1],
                         intensity = intensity,
@@ -139,7 +141,7 @@ private fun rememberLiveParallaxTilt(
         }
     }
 
-    return motionState.tiltX to motionState.tiltY
+    return motionState
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -153,10 +155,18 @@ fun ParallaxStrengthControlBlock(
     modifier: Modifier = Modifier,
 ) {
     val norm = ParallaxMath.normalizeIntensity(intensity)
-    val percent = ParallaxMath.strengthPercent(norm)
-    val tier = ParallaxMath.sensitivityLabel(norm)
-    val overscan = ParallaxMath.overscanPercent(norm, enabled = enabled)
-    val motionActive = ParallaxMath.isMotionActive(enabled, batterySaver, norm)
+    var sliderValue by remember { mutableFloatStateOf(norm) }
+    var isDraggingSlider by remember { mutableStateOf(false) }
+    LaunchedEffect(norm, isDraggingSlider) {
+        if (!isDraggingSlider) {
+            sliderValue = norm
+        }
+    }
+    val displayNorm = ParallaxMath.normalizeIntensity(sliderValue)
+    val percent = ParallaxMath.strengthPercent(displayNorm)
+    val tier = ParallaxMath.sensitivityLabel(displayNorm)
+    val overscan = ParallaxMath.overscanPercent(displayNorm, enabled = enabled)
+    val motionActive = ParallaxMath.isMotionActive(enabled, batterySaver, displayNorm)
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -200,8 +210,16 @@ fun ParallaxStrengthControlBlock(
         }
 
         Slider(
-            value = norm,
-            onValueChange = { onIntensityChange(it.coerceIn(0f, 1f)) },
+            value = displayNorm,
+            onValueChange = {
+                isDraggingSlider = true
+                sliderValue = it.coerceIn(0f, 1f)
+            },
+            onValueChangeFinished = {
+                val committed = sliderValue.coerceIn(0f, 1f)
+                isDraggingSlider = false
+                onIntensityChange(committed)
+            },
             valueRange = 0f..1f,
             colors = SliderDefaults.colors(
                 thumbColor = MaterialTheme.colorScheme.primary,
@@ -218,11 +236,15 @@ fun ParallaxStrengthControlBlock(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             ParallaxMath.PRESET_INTENSITIES.forEach { (presetValue, presetLabel) ->
-                val selected = abs(norm - presetValue) < 0.03f
+                val selected = abs(displayNorm - presetValue) < 0.03f
                 val pctTag = ParallaxMath.strengthPercent(presetValue)
                 FilterChip(
                     selected = selected,
-                    onClick = { onIntensityChange(presetValue) },
+                    onClick = {
+                        isDraggingSlider = false
+                        sliderValue = presetValue
+                        onIntensityChange(presetValue)
+                    },
                     label = { Text(presetLabel) },
                     shape = RoundedCornerShape(999.dp),
                     colors = FilterChipDefaults.filterChipColors(
@@ -285,7 +307,7 @@ fun ParallaxDepthPreviewCard(
     modifier: Modifier = Modifier,
     isActive: Boolean = true,
 ) {
-    val (sensorTiltX, sensorTiltY) = rememberLiveParallaxTilt(
+    val sensorMotionState = rememberLiveParallaxTiltState(
         enabled = enabled,
         batterySaver = batterySaver,
         intensity = intensity,
@@ -293,36 +315,41 @@ fun ParallaxDepthPreviewCard(
         isActive = isActive,
     )
 
-    var dragTiltX by remember { mutableFloatStateOf(0f) }
-    var dragTiltY by remember { mutableFloatStateOf(0f) }
+    val dragTiltX = remember { mutableFloatStateOf(0f) }
+    val dragTiltY = remember { mutableFloatStateOf(0f) }
     var isDragging by remember { mutableStateOf(false) }
-    var boxSize by remember { mutableStateOf(IntSize(1, 1)) }
+    val boxSize = remember { mutableStateOf(IntSize(1, 1)) }
 
-    val targetX = if (isDragging) dragTiltX else sensorTiltX
-    val targetY = if (isDragging) dragTiltY else sensorTiltY
-
-    val animTiltX by animateFloatAsState(
-        targetValue = if (enabled) targetX else 0f,
+    val animDragX = animateFloatAsState(
+        targetValue = if (enabled && isDragging) dragTiltX.floatValue else 0f,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = 220f),
         label = "parallax_preview_x",
     )
-    val animTiltY by animateFloatAsState(
-        targetValue = if (enabled) targetY else 0f,
+    val animDragY = animateFloatAsState(
+        targetValue = if (enabled && isDragging) dragTiltY.floatValue else 0f,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = 220f),
         label = "parallax_preview_y",
     )
 
-    val transform = ParallaxMath.computeTransform(
-        srcWidth = 9,
-        srcHeight = 16,
-        dstWidth = boxSize.width.toFloat(),
-        dstHeight = boxSize.height.toFloat(),
-        intensity = intensity,
-        scrollOffsetX = 0.5f,
-        tiltX = animTiltX,
-        tiltY = animTiltY,
-        enabled = enabled,
-    )
+    fun currentTransform(): com.example.platform.livewallpaper.ParallaxTransform {
+        val (tx, ty) = if (isDragging) {
+            animDragX.value to animDragY.value
+        } else {
+            val motion = sensorMotionState.value
+            motion.tiltX to motion.tiltY
+        }
+        return ParallaxMath.computeTransform(
+            srcWidth = 9,
+            srcHeight = 16,
+            dstWidth = boxSize.value.width.toFloat(),
+            dstHeight = boxSize.value.height.toFloat(),
+            intensity = intensity,
+            scrollOffsetX = 0.5f,
+            tiltX = if (enabled) tx else 0f,
+            tiltY = if (enabled) ty else 0f,
+            enabled = enabled,
+        )
+    }
 
     val badgeLabel = when {
         isDragging -> "Previewing depth"
@@ -339,26 +366,26 @@ fun ParallaxDepthPreviewCard(
             .clip(RoundedCornerShape(20.dp))
             .background(Color(0xFF07090F))
             .clipToBounds()
-            .onSizeChanged { boxSize = it }
+            .onSizeChanged { boxSize.value = it }
             .pointerInput(enabled, intensity) {
                 detectDragGestures(
                     onDragStart = { isDragging = true },
                     onDragEnd = {
                         isDragging = false
-                        dragTiltX = 0f
-                        dragTiltY = 0f
+                        dragTiltX.floatValue = 0f
+                        dragTiltY.floatValue = 0f
                     },
                     onDragCancel = {
                         isDragging = false
-                        dragTiltX = 0f
-                        dragTiltY = 0f
+                        dragTiltX.floatValue = 0f
+                        dragTiltY.floatValue = 0f
                     },
                     onDrag = { change, dragAmount ->
                         change.consume()
                         val dx = dragAmount.x / (size.width.coerceAtLeast(1) * 0.35f)
                         val dy = dragAmount.y / (size.height.coerceAtLeast(1) * 0.35f)
-                        dragTiltX = (dragTiltX + dx).coerceIn(-1f, 1f)
-                        dragTiltY = (dragTiltY + dy).coerceIn(-1f, 1f)
+                        dragTiltX.floatValue = (dragTiltX.floatValue + dx).coerceIn(-1f, 1f)
+                        dragTiltY.floatValue = (dragTiltY.floatValue + dy).coerceIn(-1f, 1f)
                     },
                 )
             }
@@ -367,6 +394,7 @@ fun ParallaxDepthPreviewCard(
         val layerModifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
+                val transform = currentTransform()
                 scaleX = transform.scalePad
                 scaleY = transform.scalePad
                 translationX = transform.shiftX
@@ -436,6 +464,7 @@ fun ParallaxDepthPreviewCard(
             modifier = Modifier
                 .align(Alignment.Center)
                 .graphicsLayer {
+                    val transform = currentTransform()
                     translationX = -transform.shiftX * 0.25f
                     translationY = -transform.shiftY * 0.25f
                 },

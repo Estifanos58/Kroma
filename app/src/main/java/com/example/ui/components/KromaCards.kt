@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -62,7 +63,6 @@ import com.example.R
 import com.example.domain.model.MediaType
 import com.example.domain.model.SourceBadge
 import com.example.domain.model.Wallpaper
-import com.example.domain.policy.RotationLogic
 import java.io.File
 
 /**
@@ -98,11 +98,9 @@ fun WallpaperGridCard(
     modifier: Modifier = Modifier,
     aspectRatio: Float = 0.68f,
     thumbnailSizePx: Int = 384,
+    isAmoled: Boolean = false,
 ) {
     val model = rememberResolvedArtworkModel(wallpaper.localFilePath, wallpaper.thumbnailUri)
-    val isAmoled = remember(wallpaper.id, wallpaper.categoryIds, wallpaper.dominantColor, wallpaper.title) {
-        RotationLogic.isAmoledCandidate(wallpaper)
-    }
 
     Box(
         modifier = modifier
@@ -263,18 +261,21 @@ fun SourcePill(label: String, modifier: Modifier = Modifier, accent: Boolean = f
 @Composable
 fun LoadingSkeletonCard(modifier: Modifier = Modifier, aspectRatio: Float = 0.68f) {
     val transition = rememberInfiniteTransition(label = "skeleton")
-    val alpha by transition.animateFloat(
+    val alphaState = transition.animateFloat(
         initialValue = 0.22f,
         targetValue = 0.48f,
         animationSpec = infiniteRepeatable(tween(950), RepeatMode.Reverse),
         label = "skeleton_alpha",
     )
+    val baseColor = MaterialTheme.colorScheme.surfaceContainerHigh
     Box(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(aspectRatio)
             .clip(RoundedCornerShape(20.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = alpha)),
+            .drawBehind {
+                drawRect(color = baseColor.copy(alpha = alphaState.value))
+            },
     )
 }
 

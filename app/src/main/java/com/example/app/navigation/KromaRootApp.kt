@@ -37,6 +37,8 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
@@ -105,7 +107,7 @@ internal fun KromaKeepAliveTabHost(
                 val activeState = rememberUpdatedState(isActive)
                 val directionState = rememberUpdatedState(slideDirection)
                 val progress = remember {
-                    Animatable(if (tabIndex == initialTab) 1f else 0.35f)
+                    Animatable(if (tabIndex == initialTab) 1f else 0.85f)
                 }
 
                 LaunchedEffect(isActive) {
@@ -113,7 +115,7 @@ internal fun KromaKeepAliveTabHost(
                         if (progress.value >= 0.99f) return@LaunchedEffect
                         progress.animateTo(1f, TabSwitchTween)
                     } else {
-                        progress.snapTo(0.35f)
+                        progress.snapTo(0.85f)
                     }
                 }
 
@@ -221,235 +223,267 @@ fun KromaRootApp(
         return
     }
 
-    val fitWp = previewUi.fitPreviewWallpaper
-    if (fitWp != null) {
-        val (screenW, screenH) = remember { previewViewModel.getRealScreenSizePx() }
-        WallpaperFitPreviewScreen(
-            wallpaper = fitWp,
-            screenWidthPx = screenW,
-            screenHeightPx = screenH,
-            isApplying = previewUi.isApplyingWallpaper,
-            statusMessage = previewUi.statusMessage,
-            onBack = previewViewModel::closeFitPreview,
-            onConfirmApply = previewViewModel::applySelectedStatic,
-            onConfirmPairedApply = previewViewModel::applySelectedPaired,
-            isDownloadingOriginal = previewUi.isDownloadingFitPreview,
-            downloadError = previewUi.fitPreviewError,
-            onRetryDownload = { previewViewModel.retryFitPreviewDownload(settingsViewModel::refreshStorageStats) },
-        )
-        return
-    }
-
-    val editingTarget = previewUi.editingTarget
-    if (editingTarget != null) {
-        WallpaperEditorScreen(
-            sourceFile = editingTarget.first,
-            title = editingTarget.second.title,
-            onBack = previewViewModel::closeEditor,
-            onExport = { params -> previewViewModel.exportEdit(params, settingsViewModel::refreshStorageStats) },
-            initialParams = previewUi.editingInitialParams,
-            onSaveRecipe = previewViewModel::saveEditorRecipe,
-            onResetRecipe = previewViewModel::resetEditorRecipe,
-        )
-        return
-    }
-
-    if (nav.showProceduralStudio) {
-        ProceduralGeneratorScreen(
-            isSaving = previewUi.isSavingProcedural,
-            onBack = nav::closeProceduralStudio,
-            onSave = { params ->
-                previewViewModel.saveProceduralWallpaper(
-                    params = params,
-                    onStorageChanged = settingsViewModel::refreshStorageStats,
-                    onSaved = nav::closeProceduralStudio,
-                )
-            },
-        )
-        return
-    }
-
-    val selectedWp = previewUi.selectedWallpaper
-    if (selectedWp != null) {
-        val favoriteIds by libraryViewModel.favoriteIds.collectAsStateWithLifecycle()
-        val collections by libraryViewModel.collections.collectAsStateWithLifecycle()
-        val discoveryUi by discoveryViewModel.ui.collectAsStateWithLifecycle()
-        val similarItems = remember(
-            selectedWp.id,
-            discoveryUi.featured,
-            discoveryUi.latest,
-            discoveryUi.spaceFeed,
-            discoveryUi.exploreResults,
-        ) {
-            discoveryViewModel.getSimilarWallpapers(selectedWp)
-        }
-        WallpaperDetailScreen(
-            wallpaper = selectedWp,
-            isFavorite = selectedWp.id in favoriteIds,
-            downloadProgress = previewUi.downloadProgress,
-            similarItems = similarItems,
-            collections = collections,
-            statusMessage = previewUi.statusMessage,
-            onBack = previewViewModel::closeDetail,
-            onToggleFavorite = { libraryViewModel.toggleFavorite(selectedWp) },
-            onDownload = { previewViewModel.downloadSelectedWallpaper(settings, settingsViewModel::refreshStorageStats) },
-            onSaveToGallery = previewViewModel::saveSelectedToGallery,
-            onShare = previewViewModel::shareSelected,
-            onEdit = { previewViewModel.openEditorForWallpaper(selectedWp) },
-            onOpenFitPreview = { previewViewModel.openFitPreview(selectedWp, settingsViewModel::refreshStorageStats) },
-            onPrepareLiveWallpaper = previewViewModel::prepareLiveWallpaper,
-            onAddToCollection = { colId ->
-                libraryViewModel.addWallpaperToCollection(colId, selectedWp, previewViewModel::markAddedToCollection)
-            },
-            onReport = { reason, details ->
-                communityViewModel.submitReport(selectedWp.id, "wallpaper", reason, details)
-            },
-            onSelectSimilar = previewViewModel::openWallpaper,
-        )
-        return
-    }
-
-    if (nav.showCommunity) {
-        CommunityModalHost(
-            communityViewModel = communityViewModel,
-            settings = settings,
-            onAcceptTerms = settingsViewModel::acceptTerms,
-            onBack = nav::closeCommunity,
-        )
-        return
-    }
-
-    if (nav.showAutoRotation) {
-        AutoRotationModalHost(
-            libraryViewModel = libraryViewModel,
-            rotationViewModel = rotationViewModel,
-            settingsViewModel = settingsViewModel,
-            settings = settings,
-            onBack = nav::closeAutoRotation,
-        )
-        return
-    }
-
     val openCollectionId by libraryViewModel.openCollectionId.collectAsStateWithLifecycle()
-    if (openCollectionId != null) {
-        CollectionDetailModalHost(
-            openCollectionId = openCollectionId!!,
-            libraryViewModel = libraryViewModel,
-            rotationViewModel = rotationViewModel,
-            previewViewModel = previewViewModel,
-            settingsViewModel = settingsViewModel,
-            settings = settings,
-            onOpenAutoRotation = nav::openAutoRotation,
-        )
-        return
+    val fitWp = previewUi.fitPreviewWallpaper
+    val editingTarget = previewUi.editingTarget
+    val selectedWp = previewUi.selectedWallpaper
+
+    val hasOverlay = fitWp != null ||
+        editingTarget != null ||
+        nav.showProceduralStudio ||
+        selectedWp != null ||
+        nav.showCommunity ||
+        nav.showAutoRotation ||
+        openCollectionId != null
+
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(hasOverlay) {
+        if (hasOverlay) focusManager.clearFocus()
     }
 
-    Surface(
-        modifier = Modifier
-            .fillMaxSize()
-            .semantics { testTagsAsResourceId = true },
-        color = MaterialTheme.colorScheme.background,
-    ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val useRail = maxWidth >= 600.dp
-
-            Row(modifier = Modifier.fillMaxSize()) {
-                if (useRail) {
-                    NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .statusBarsPadding()
-                            .navigationBarsPadding(),
-                    ) {
-                        kromaTabs.forEachIndexed { idx, tab ->
-                            val selected = nav.currentTab == idx
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { nav.selectTab(idx) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label,
-                                    )
-                                },
-                                label = { Text(tab.label) },
-                                colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                                ),
-                                modifier = Modifier.testTag(tab.tag),
-                            )
+    Box(modifier = Modifier.fillMaxSize()) {
+        val coveredState = rememberUpdatedState(hasOverlay)
+        Surface(
+            modifier = Modifier
+                .fillMaxSize()
+                .semantics { testTagsAsResourceId = true }
+                .then(if (hasOverlay) Modifier.clearAndSetSemantics {} else Modifier)
+                .focusProperties { canFocus = !hasOverlay }
+                .graphicsLayer { alpha = if (coveredState.value) 0f else 1f }
+                .drawWithContent {
+                    if (!coveredState.value) drawContent()
+                }
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) {
+                        if (!coveredState.value) {
+                            placeable.place(0, 0)
+                        } else {
+                            placeable.place(x = -placeable.width - 10_000, y = 0)
                         }
                     }
-                }
+                },
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val useRail = maxWidth >= 600.dp
 
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    // Single shared cached backdrop behind all keep-alive tabs (no per-tab shader duplication)
-                    KromaAmbientBackdrop {
-                        KromaKeepAliveTabHost(
-                            currentTab = nav.currentTab,
-                            modifier = Modifier.fillMaxSize(),
-                        ) { tabIndex, isActive ->
-                            when (tabIndex) {
-                                TAB_HOME -> HomeTabContent(
-                                    discoveryViewModel = discoveryViewModel,
-                                    libraryViewModel = libraryViewModel,
-                                    previewViewModel = previewViewModel,
-                                    settingsViewModel = settingsViewModel,
-                                    messageBus = messageBus,
-                                    nav = nav,
-                                )
-                                TAB_EXPLORE -> ExploreTabContent(
-                                    discoveryViewModel = discoveryViewModel,
-                                    libraryViewModel = libraryViewModel,
-                                    previewViewModel = previewViewModel,
-                                    settings = settings,
-                                )
-                                TAB_STUDIO -> StudioTabContent(
-                                    libraryViewModel = libraryViewModel,
-                                    previewViewModel = previewViewModel,
-                                    settingsViewModel = settingsViewModel,
-                                    communityViewModel = communityViewModel,
-                                    settings = settings,
-                                    nav = nav,
-                                    isTabActive = isActive,
-                                )
-                                TAB_LIBRARY -> LibraryTabContent(
-                                    libraryViewModel = libraryViewModel,
-                                    rotationViewModel = rotationViewModel,
-                                    previewViewModel = previewViewModel,
-                                    settingsViewModel = settingsViewModel,
-                                    settings = settings,
-                                    nav = nav,
-                                )
-                                TAB_SETTINGS -> SettingsTabContent(
-                                    settingsViewModel = settingsViewModel,
-                                    rotationViewModel = rotationViewModel,
-                                    discoveryViewModel = discoveryViewModel,
-                                    communityViewModel = communityViewModel,
-                                    settings = settings,
-                                    nav = nav,
+                Row(modifier = Modifier.fillMaxSize()) {
+                    if (useRail) {
+                        NavigationRail(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .statusBarsPadding()
+                                .navigationBarsPadding(),
+                        ) {
+                            kromaTabs.forEachIndexed { idx, tab ->
+                                val selected = nav.currentTab == idx
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { nav.selectTab(idx) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label,
+                                        )
+                                    },
+                                    label = { Text(tab.label) },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                    ),
+                                    modifier = Modifier.testTag(tab.tag),
                                 )
                             }
                         }
                     }
 
-                    SnackbarHost(
-                        hostState = snackbarHostState,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(bottom = if (useRail) 16.dp else 84.dp, start = 16.dp, end = 16.dp),
-                    )
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        // Single shared cached backdrop behind all keep-alive tabs (no per-tab shader duplication)
+                        KromaAmbientBackdrop {
+                            KromaKeepAliveTabHost(
+                                currentTab = nav.currentTab,
+                                modifier = Modifier.fillMaxSize(),
+                            ) { tabIndex, isActive ->
+                                when (tabIndex) {
+                                    TAB_HOME -> HomeTabContent(
+                                        discoveryViewModel = discoveryViewModel,
+                                        libraryViewModel = libraryViewModel,
+                                        previewViewModel = previewViewModel,
+                                        settingsViewModel = settingsViewModel,
+                                        messageBus = messageBus,
+                                        nav = nav,
+                                    )
+                                    TAB_EXPLORE -> ExploreTabContent(
+                                        discoveryViewModel = discoveryViewModel,
+                                        libraryViewModel = libraryViewModel,
+                                        previewViewModel = previewViewModel,
+                                        settings = settings,
+                                    )
+                                    TAB_STUDIO -> StudioTabContent(
+                                        libraryViewModel = libraryViewModel,
+                                        previewViewModel = previewViewModel,
+                                        settingsViewModel = settingsViewModel,
+                                        communityViewModel = communityViewModel,
+                                        settings = settings,
+                                        nav = nav,
+                                        isTabActive = isActive && !hasOverlay,
+                                    )
+                                    TAB_LIBRARY -> LibraryTabContent(
+                                        libraryViewModel = libraryViewModel,
+                                        rotationViewModel = rotationViewModel,
+                                        previewViewModel = previewViewModel,
+                                        settingsViewModel = settingsViewModel,
+                                        settings = settings,
+                                        nav = nav,
+                                    )
+                                    TAB_SETTINGS -> SettingsTabContent(
+                                        settingsViewModel = settingsViewModel,
+                                        rotationViewModel = rotationViewModel,
+                                        discoveryViewModel = discoveryViewModel,
+                                        communityViewModel = communityViewModel,
+                                        settings = settings,
+                                        nav = nav,
+                                    )
+                                }
+                            }
+                        }
 
-                    if (!useRail) {
-                        KromaFloatingNavBar(
-                            items = kromaTabs,
-                            selectedIndex = nav.currentTab,
-                            onSelect = nav::selectTab,
-                            modifier = Modifier.align(Alignment.BottomCenter),
+                        SnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(bottom = if (useRail) 16.dp else 84.dp, start = 16.dp, end = 16.dp),
+                        )
+
+                        if (!useRail) {
+                            KromaFloatingNavBar(
+                                items = kromaTabs,
+                                selectedIndex = nav.currentTab,
+                                onSelect = nav::selectTab,
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (hasOverlay) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .semantics { testTagsAsResourceId = true },
+                color = MaterialTheme.colorScheme.background,
+            ) {
+                when {
+                    fitWp != null -> {
+                        val (screenW, screenH) = remember { previewViewModel.getRealScreenSizePx() }
+                        WallpaperFitPreviewScreen(
+                            wallpaper = fitWp,
+                            screenWidthPx = screenW,
+                            screenHeightPx = screenH,
+                            isApplying = previewUi.isApplyingWallpaper,
+                            statusMessage = previewUi.statusMessage,
+                            onBack = previewViewModel::closeFitPreview,
+                            onConfirmApply = previewViewModel::applySelectedStatic,
+                            onConfirmPairedApply = previewViewModel::applySelectedPaired,
+                            isDownloadingOriginal = previewUi.isDownloadingFitPreview,
+                            downloadError = previewUi.fitPreviewError,
+                            onRetryDownload = { previewViewModel.retryFitPreviewDownload(settingsViewModel::refreshStorageStats) },
+                        )
+                    }
+                    editingTarget != null -> {
+                        WallpaperEditorScreen(
+                            sourceFile = editingTarget.first,
+                            title = editingTarget.second.title,
+                            onBack = previewViewModel::closeEditor,
+                            onExport = { params -> previewViewModel.exportEdit(params, settingsViewModel::refreshStorageStats) },
+                            initialParams = previewUi.editingInitialParams,
+                            onSaveRecipe = previewViewModel::saveEditorRecipe,
+                            onResetRecipe = previewViewModel::resetEditorRecipe,
+                        )
+                    }
+                    nav.showProceduralStudio -> {
+                        ProceduralGeneratorScreen(
+                            isSaving = previewUi.isSavingProcedural,
+                            onBack = nav::closeProceduralStudio,
+                            onSave = { params ->
+                                previewViewModel.saveProceduralWallpaper(
+                                    params = params,
+                                    onStorageChanged = settingsViewModel::refreshStorageStats,
+                                    onSaved = nav::closeProceduralStudio,
+                                )
+                            },
+                        )
+                    }
+                    selectedWp != null -> {
+                        val favoriteIds by libraryViewModel.favoriteIds.collectAsStateWithLifecycle()
+                        val collections by libraryViewModel.collections.collectAsStateWithLifecycle()
+                        val homeUi by discoveryViewModel.homeUi.collectAsStateWithLifecycle()
+                        val exploreUi by discoveryViewModel.exploreUi.collectAsStateWithLifecycle()
+                        val similarItems = remember(
+                            selectedWp.id,
+                            homeUi.featured,
+                            homeUi.latest,
+                            homeUi.spaceFeed,
+                            exploreUi.results,
+                        ) {
+                            discoveryViewModel.getSimilarWallpapers(selectedWp)
+                        }
+                        WallpaperDetailScreen(
+                            wallpaper = selectedWp,
+                            isFavorite = selectedWp.id in favoriteIds,
+                            downloadProgress = previewUi.downloadProgress,
+                            similarItems = similarItems,
+                            collections = collections,
+                            statusMessage = previewUi.statusMessage,
+                            onBack = previewViewModel::closeDetail,
+                            onToggleFavorite = { libraryViewModel.toggleFavorite(selectedWp) },
+                            onDownload = { previewViewModel.downloadSelectedWallpaper(settings, settingsViewModel::refreshStorageStats) },
+                            onSaveToGallery = previewViewModel::saveSelectedToGallery,
+                            onShare = previewViewModel::shareSelected,
+                            onEdit = { previewViewModel.openEditorForWallpaper(selectedWp) },
+                            onOpenFitPreview = { previewViewModel.openFitPreview(selectedWp, settingsViewModel::refreshStorageStats) },
+                            onPrepareLiveWallpaper = previewViewModel::prepareLiveWallpaper,
+                            onAddToCollection = { colId ->
+                                libraryViewModel.addWallpaperToCollection(colId, selectedWp, previewViewModel::markAddedToCollection)
+                            },
+                            onReport = { reason, details ->
+                                communityViewModel.submitReport(selectedWp.id, "wallpaper", reason, details)
+                            },
+                            onSelectSimilar = previewViewModel::openWallpaper,
+                        )
+                    }
+                    nav.showCommunity -> {
+                        CommunityModalHost(
+                            communityViewModel = communityViewModel,
+                            settings = settings,
+                            onAcceptTerms = settingsViewModel::acceptTerms,
+                            onBack = nav::closeCommunity,
+                        )
+                    }
+                    nav.showAutoRotation -> {
+                        AutoRotationModalHost(
+                            libraryViewModel = libraryViewModel,
+                            rotationViewModel = rotationViewModel,
+                            settingsViewModel = settingsViewModel,
+                            settings = settings,
+                            onBack = nav::closeAutoRotation,
+                        )
+                    }
+                    openCollectionId != null -> {
+                        CollectionDetailModalHost(
+                            openCollectionId = openCollectionId!!,
+                            libraryViewModel = libraryViewModel,
+                            rotationViewModel = rotationViewModel,
+                            previewViewModel = previewViewModel,
+                            settingsViewModel = settingsViewModel,
+                            settings = settings,
+                            onOpenAutoRotation = nav::openAutoRotation,
                         )
                     }
                 }
@@ -467,16 +501,16 @@ private fun HomeTabContent(
     messageBus: KromaMessageBus,
     nav: KromaNavState,
 ) {
-    val discoveryUi by discoveryViewModel.ui.collectAsStateWithLifecycle()
+    val homeUi by discoveryViewModel.homeUi.collectAsStateWithLifecycle()
     val favoriteIds by libraryViewModel.favoriteIds.collectAsStateWithLifecycle()
     HomeScreen(
-        dailyWallpaper = discoveryUi.dailyWallpaper,
-        featured = discoveryUi.featured,
-        latest = discoveryUi.latest,
-        spaceFeed = discoveryUi.spaceFeed,
-        isLoading = discoveryUi.isHomeLoading,
-        issues = discoveryUi.homeIssues,
-        isShowingCached = discoveryUi.isShowingCachedHome,
+        dailyWallpaper = homeUi.dailyWallpaper,
+        featured = homeUi.featured,
+        latest = homeUi.latest,
+        spaceFeed = homeUi.spaceFeed,
+        isLoading = homeUi.isLoading,
+        issues = homeUi.issues,
+        isShowingCached = homeUi.isShowingCached,
         favoriteIds = favoriteIds,
         onRefresh = { discoveryViewModel.retryHomeFeed(null) },
         onRetryProvider = { providerId -> discoveryViewModel.retryHomeFeed(providerId) },
@@ -499,6 +533,7 @@ private fun HomeTabContent(
         onPreviewAndSet = { wp -> previewViewModel.openFitPreview(wp, settingsViewModel::refreshStorageStats) },
         onToggleFavorite = libraryViewModel::toggleFavorite,
         showAmbientBackdrop = false,
+        amoledIds = homeUi.amoledIds,
     )
 }
 
@@ -509,14 +544,14 @@ private fun ExploreTabContent(
     previewViewModel: WallpaperPreviewViewModel,
     settings: AppSettings,
 ) {
-    val discoveryUi by discoveryViewModel.ui.collectAsStateWithLifecycle()
+    val exploreUi by discoveryViewModel.exploreUi.collectAsStateWithLifecycle()
     val favoriteIds by libraryViewModel.favoriteIds.collectAsStateWithLifecycle()
     ExploreScreen(
-        query = discoveryUi.exploreQuery,
-        results = discoveryUi.exploreResults,
-        isLoading = discoveryUi.isExploreLoading,
-        hasMore = discoveryUi.exploreHasMore,
-        issues = discoveryUi.exploreIssues,
+        query = exploreUi.query,
+        results = exploreUi.results,
+        isLoading = exploreUi.isLoading,
+        hasMore = exploreUi.hasMore,
+        issues = exploreUi.issues,
         gridDensity = settings.gridDensity,
         favoriteIds = favoriteIds,
         onQueryChange = discoveryViewModel::updateExploreQuery,
@@ -525,6 +560,10 @@ private fun ExploreTabContent(
         onWallpaperClick = previewViewModel::openWallpaper,
         onToggleFavorite = libraryViewModel::toggleFavorite,
         showAmbientBackdrop = false,
+        scrollResetToken = exploreUi.scrollResetToken,
+        failedNextPage = exploreUi.failedNextPage != null,
+        onRetryLoadMore = discoveryViewModel::retryExplorePage,
+        amoledIds = exploreUi.amoledIds,
     )
 }
 

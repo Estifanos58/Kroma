@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,10 +50,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,6 +75,7 @@ import com.example.domain.model.WallpaperCategories
 import com.example.domain.model.WallpaperOrientation
 import com.example.domain.model.WallpaperQuery
 import com.example.domain.policy.DominantColorBucket
+import com.example.domain.policy.RotationLogic
 import com.example.ui.components.EmptyGalleryState
 import com.example.ui.components.IssueBanner
 import com.example.ui.components.KromaAmbientBackdrop
@@ -93,9 +99,35 @@ fun ExploreScreen(
     onWallpaperClick: (Wallpaper) -> Unit,
     onToggleFavorite: (Wallpaper) -> Unit,
     showAmbientBackdrop: Boolean = true,
+    scrollResetToken: Int = 0,
+    failedNextPage: Boolean = false,
+    onRetryLoadMore: () -> Unit = onLoadMore,
+    amoledIds: Set<String> = remember(results) {
+        results.filterTo(mutableListOf()) { RotationLogic.isAmoledCandidate(it) }.mapTo(HashSet()) { it.id }
+    },
     modifier: Modifier = Modifier,
 ) {
     var showFilterSheet by remember { mutableStateOf(false) }
+    val gridState = rememberLazyGridState()
+    LaunchedEffect(scrollResetToken) {
+        if (scrollResetToken > 0) {
+            gridState.scrollToItem(0)
+        }
+    }
+    LaunchedEffect(gridState, hasMore, isLoading, results.size, failedNextPage) {
+        if (!hasMore || isLoading || results.isEmpty() || failedNextPage) return@LaunchedEffect
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            total > 0 && lastVisible >= (total - 6)
+        }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect {
+                onLoadMore()
+            }
+    }
 
     val activeFilterCount = remember(query) {
         var count = 0
@@ -271,7 +303,7 @@ fun ExploreScreen(
                     issues.forEach { issue ->
                         IssueBanner(
                             message = issue.message,
-                            onRetry = onSearch,
+                            onRetry = if (failedNextPage && results.isNotEmpty()) onRetryLoadMore else onSearch,
                             modifier = Modifier.testTag("explore_issue_${issue.providerId}"),
                         )
                     }
@@ -279,6 +311,7 @@ fun ExploreScreen(
             }
 
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(minSize = if (gridDensity == GridDensity.COMPACT) 115.dp else 160.dp),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -320,6 +353,7 @@ fun ExploreScreen(
                             onClick = { onWallpaperClick(wp) },
                             onToggleFavorite = { onToggleFavorite(wp) },
                             thumbnailSizePx = cardThumbSizePx,
+                            isAmoled = wp.id in amoledIds,
                         )
                     }
                     if (hasMore) {
@@ -330,7 +364,7 @@ fun ExploreScreen(
                                     .padding(vertical = 12.dp),
                             ) {
                                 OutlinedButton(
-                                    onClick = onLoadMore,
+                                    onClick = if (failedNextPage) onRetryLoadMore else onLoadMore,
                                     enabled = !isLoading,
                                     shape = RoundedCornerShape(999.dp),
                                     border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f)),
@@ -339,7 +373,13 @@ fun ExploreScreen(
                                         .height(48.dp)
                                         .testTag("explore_load_more"),
                                 ) {
-                                    Text(if (isLoading) "Loading more…" else "Load more results")
+                                    Text(
+                                        when {
+                                            isLoading -> "Loading more…"
+                                            failedNextPage -> "Retry loading more"
+                                            else -> "Load more results"
+                                        },
+                                    )
                                 }
                             }
                         }
