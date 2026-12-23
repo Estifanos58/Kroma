@@ -1,5 +1,6 @@
 package com.example.data.provider
 
+import com.example.core.coroutines.runCatchingCancellable
 import com.example.domain.model.LicenseInfo
 import com.example.domain.model.MediaType
 import com.example.domain.model.ProviderIssue
@@ -9,6 +10,9 @@ import com.example.domain.model.WallpaperOrientation
 import com.example.domain.model.WallpaperQuery
 import com.example.domain.policy.LicensePolicy
 import com.squareup.moshi.Json
+import com.squareup.moshi.JsonClass
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import retrofit2.http.GET
 import retrofit2.http.Path
 import retrofit2.http.Query
@@ -20,20 +24,25 @@ interface NasaApi {
         @Query("q") query: String,
         @Query("media_type") mediaType: String = "image",
         @Query("page") page: Int = 1,
+        @Query("page_size") pageSize: Int = 20,
     ): NasaSearchResponse
 
     @GET("asset/{nasa_id}")
     suspend fun getAssetManifest(@Path("nasa_id") nasaId: String): NasaAssetResponse
 }
 
+@JsonClass(generateAdapter = true)
 data class NasaSearchResponse(val collection: NasaCollectionDto? = null)
+@JsonClass(generateAdapter = true)
 data class NasaCollectionDto(val items: List<NasaItemDto> = emptyList())
+@JsonClass(generateAdapter = true)
 data class NasaItemDto(
     val href: String? = null,
     val data: List<NasaDataDto> = emptyList(),
     val links: List<NasaLinkDto> = emptyList(),
 )
 
+@JsonClass(generateAdapter = true)
 data class NasaDataDto(
     @Json(name = "nasa_id") val nasaId: String = "",
     val title: String? = null,
@@ -45,14 +54,18 @@ data class NasaDataDto(
     @Json(name = "secondary_creator") val secondaryCreator: String? = null,
 )
 
+@JsonClass(generateAdapter = true)
 data class NasaLinkDto(
     val href: String? = null,
     val rel: String? = null,
     val render: String? = null,
 )
 
+@JsonClass(generateAdapter = true)
 data class NasaAssetResponse(val collection: NasaAssetCollection? = null)
+@JsonClass(generateAdapter = true)
 data class NasaAssetCollection(val items: List<NasaAssetItem> = emptyList())
+@JsonClass(generateAdapter = true)
 data class NasaAssetItem(val href: String = "")
 
 /**
@@ -241,14 +254,23 @@ class NasaProvider(
             MediaType.IMAGE -> "image"
             null -> "image,video"
         }
-        val response = api.search(query = term, mediaType = typeParam, page = query.page)
+        val requestedPageSize = query.pageSize.coerceIn(1, 100)
+        val response = api.search(
+            query = term,
+            mediaType = typeParam,
+            page = query.page,
+            pageSize = requestedPageSize,
+        )
         val items = response.collection?.items.orEmpty()
-        val normalized = items.take(query.pageSize).mapNotNull { it.toDomain(query.categoryId) }
-        val excludedCount = items.take(query.pageSize).size - normalized.size
+        val (normalized, excludedCount) = withContext(Dispatchers.Default) {
+            val sliced = items.take(requestedPageSize)
+            val mapped = sliced.mapNotNull { it.toDomain(query.categoryId) }
+            mapped to (sliced.size - mapped.size)
+        }
         return ProviderPage(
             items = normalized,
             page = query.page,
-            hasMore = items.size >= 50,
+            hasMore = items.size >= requestedPageSize,
             providerId = providerId,
             errors = if (excludedCount > 0 && normalized.isEmpty()) {
                 listOf(ProviderIssue(providerId, "Excluded $excludedCount NASA item(s) due to third-party credits or insignia restrictions."))
@@ -259,11 +281,13 @@ class NasaProvider(
     }
 
     override suspend fun getDetails(providerItemId: String): Wallpaper? {
-        val searchRes = runCatching { api.search(query = providerItemId, mediaType = "image,video", page = 1) }.getOrNull()
-        val item = searchRes?.collection?.items?.firstOrNull { it.data.firstOrNull()?.nasaId == providerItemId }
-            ?: return null
-        val base = item.toDomain(null) ?: return null
-        val manifestUrls = runCatching { api.getAssetManifest(providerItemId).collection?.items?.map { it.href }.orEmpty() }
+        val searchRes = runCatchingCancellable { api.search(query = providerItemId, mediaType = "image,video", page = 1) }.getOrNull()
+        val base = withContext(Dispatchers.Default) {
+            val item = searchRes?.collection?.items?.firstOrNull { it.data.firstOrNull()?.nasaId == providerItemId }
+                ?: return@withContext null
+            item.toDomain(null)
+        } ?: return null
+        val manifestUrls = runCatchingCancellable { api.getAssetManifest(providerItemId).collection?.items?.map { it.href }.orEmpty() }
             .getOrDefault(emptyList())
             .mapNotNull { LicensePolicy.normalizeMediaUrl(it) }
 

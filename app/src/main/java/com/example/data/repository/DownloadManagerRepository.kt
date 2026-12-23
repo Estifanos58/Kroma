@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
+import com.example.core.coroutines.runCatchingCancellable
 import com.example.core.database.DownloadDao
 import com.example.core.database.DownloadEntity
 import com.example.core.database.WallpaperDao
@@ -18,10 +19,11 @@ import com.example.platform.media.MediaInspectorAndImporter
 import com.example.platform.wallpaper.WallpaperApplyManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -38,7 +40,7 @@ class DownloadManagerRepository(
     private val maxCacheBytes: Long = DEFAULT_MAX_CACHE_BYTES,
     private val protectedMediaIds: suspend () -> Set<String> = { emptySet() },
 ) {
-    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val downloadMutexes = ConcurrentHashMap<String, Mutex>()
 
     val downloads: Flow<List<DownloadRecord>> = downloadDao.observeAll().map { list -> list.map { it.toDomain() } }
 
@@ -53,18 +55,20 @@ class DownloadManagerRepository(
         val url = wallpaper.downloadUri?.takeIf { LicensePolicy.isSafeHttpUrl(it) }
             ?: return@withContext Result.failure(IllegalStateException("No verified download URL available."))
 
-        // Deduplicate if already downloaded locally
-        val existing = downloadDao.getByMediaId(wallpaper.id)
-        if (existing != null && existing.state == DownloadState.COMPLETED.name && File(existing.destinationPath).exists()) {
-            val existingFile = File(existing.destinationPath)
-            if (wallpaper.mediaType == MediaType.VIDEO) {
-                val posterFile = MediaInspectorAndImporter.posterFileFor(context, wallpaper.id)
-                if (!posterFile.exists()) {
-                    MediaInspectorAndImporter.extractVideoPoster(existingFile, posterFile)
+        val mutex = downloadMutexes.computeIfAbsent(wallpaper.id) { Mutex() }
+        mutex.withLock {
+            // Deduplicate inside the per-wallpaper lock so concurrent callers reuse the completed file
+            val existing = downloadDao.getByMediaId(wallpaper.id)
+            if (existing != null && existing.state == DownloadState.COMPLETED.name && File(existing.destinationPath).exists()) {
+                val existingFile = File(existing.destinationPath)
+                if (wallpaper.mediaType == MediaType.VIDEO) {
+                    val posterFile = MediaInspectorAndImporter.posterFileFor(context, wallpaper.id)
+                    if (!posterFile.exists()) {
+                        MediaInspectorAndImporter.extractVideoPoster(existingFile, posterFile)
+                    }
                 }
+                return@withLock Result.success(existingFile)
             }
-            return@withContext Result.success(existingFile)
-        }
 
         val downloadsDir = File(context.filesDir, "downloads").apply { mkdirs() }
         val normalizedHintMime = com.example.platform.media.MediaSignatureValidator.normalizeMime(wallpaper.mimeType)
@@ -81,7 +85,7 @@ class DownloadManagerRepository(
         val downloadId = existing?.id ?: UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
 
-        wallpaperDao.upsert(wallpaper.toEntity())
+        wallpaperDao.upsertPreservingLocal(wallpaper.toEntity())
         downloadDao.upsert(
             DownloadEntity(
                 id = downloadId,
@@ -122,7 +126,7 @@ class DownloadManagerRepository(
                         ),
                     )
                     onFailed?.invoke("Download failed ($code)")
-                    return@withContext Result.failure(IllegalStateException("HTTP ${response.code}"))
+                    return@withLock Result.failure(IllegalStateException("HTTP ${response.code}"))
                 }
 
                 val maxDownloadBytes = if (wallpaper.mediaType == MediaType.VIDEO) {
@@ -304,8 +308,7 @@ class DownloadManagerRepository(
             )
             onFailed?.invoke(e.message ?: "Download failed")
             Result.failure(e)
-        } finally {
-            activeJobs.remove(downloadId)
+        }
         }
     }
 
@@ -332,7 +335,7 @@ class DownloadManagerRepository(
         }
         if (totalBytes <= maxCacheBytes) return@withContext 0
 
-        val protectedIds = runCatching { protectedMediaIds() }.getOrDefault(emptySet())
+        val protectedIds = runCatchingCancellable { protectedMediaIds() }.getOrDefault(emptySet())
         var evicted = 0
         for (entry in completed) {
             if (totalBytes <= maxCacheBytes) break

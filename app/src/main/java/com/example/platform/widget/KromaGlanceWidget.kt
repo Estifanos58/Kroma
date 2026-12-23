@@ -2,10 +2,17 @@ package com.example.platform.widget
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
@@ -21,6 +28,7 @@ import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
+import androidx.glance.appwidget.state.getAppWidgetState
 import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.background
 import androidx.glance.currentState
@@ -41,13 +49,19 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.example.MainActivity
+import com.example.core.coroutines.runCatchingCancellable
 import com.example.platform.scheduling.RotationExecutionOutcome
 import com.example.platform.scheduling.WallpaperRotationWorker
 import com.example.platform.wallpaper.WallpaperApplyManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Jetpack Glance home-screen widget displaying the latest wallpaper preview with
+ * Unified Jetpack Glance home-screen widget displaying the latest wallpaper preview with
  * one-tap open and instant Home-screen rotation actions.
  */
 class KromaGlanceWidget : GlanceAppWidget() {
@@ -55,20 +69,26 @@ class KromaGlanceWidget : GlanceAppWidget() {
     override val stateDefinition = PreferencesGlanceStateDefinition
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val prefs: Preferences = getAppWidgetState(context, PreferencesGlanceStateDefinition, id)
+        val initialPath = prefs[KEY_IMAGE_PATH]
+        val initialBitmap = decodePreviewOffMain(initialPath)
         provideContent {
             val title = currentState(key = KEY_TITLE) ?: "Kroma"
             val imagePath = currentState(key = KEY_IMAGE_PATH)
-            WidgetContent(title = title, imagePath = imagePath)
+            var previewBitmap by remember(initialPath, initialBitmap) {
+                mutableStateOf(if (imagePath == initialPath) initialBitmap else null)
+            }
+            LaunchedEffect(imagePath) {
+                if (imagePath != initialPath) {
+                    previewBitmap = decodePreviewOffMain(imagePath)
+                }
+            }
+            WidgetContent(title = title, previewBitmap = previewBitmap)
         }
     }
 
     @Composable
-    private fun WidgetContent(title: String, imagePath: String?) {
-        val previewBitmap = imagePath?.let { path ->
-            val file = File(path)
-            if (file.exists()) WallpaperApplyManager.decodeBoundedBitmap(file, maxDimension = 540) else null
-        }
-
+    private fun WidgetContent(title: String, previewBitmap: Bitmap?) {
         Box(
             modifier = GlanceModifier
                 .fillMaxSize()
@@ -76,7 +96,7 @@ class KromaGlanceWidget : GlanceAppWidget() {
                 .background(Color(0xFF0A0D12))
                 .clickable(actionStartActivity<MainActivity>()),
         ) {
-            if (previewBitmap != null) {
+            if (previewBitmap != null && !previewBitmap.isRecycled) {
                 Image(
                     provider = ImageProvider(previewBitmap),
                     contentDescription = title,
@@ -139,6 +159,28 @@ class KromaGlanceWidget : GlanceAppWidget() {
         val KEY_TITLE = stringPreferencesKey("glance_widget_title")
         val KEY_IMAGE_PATH = stringPreferencesKey("glance_widget_image_path")
 
+        private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        private suspend fun decodePreviewOffMain(imagePath: String?): Bitmap? =
+            withContext(Dispatchers.IO) {
+                val path = imagePath?.takeIf { it.isNotBlank() } ?: return@withContext null
+                val file = File(path)
+                if (file.exists()) {
+                    WallpaperApplyManager.decodeBoundedBitmap(file, maxDimension = 540)
+                } else {
+                    null
+                }
+            }
+
+        fun requestRefresh(context: Context, title: String?, imagePath: String?) {
+            val appCtx = context.applicationContext
+            refreshScope.launch {
+                runCatchingCancellable {
+                    updateAll(appCtx, title, imagePath)
+                }
+            }
+        }
+
         suspend fun updateAll(context: Context, title: String?, imagePath: String?) {
             val manager = GlanceAppWidgetManager(context)
             val widget = KromaGlanceWidget()
@@ -167,7 +209,7 @@ class RotateNextWallpaperAction : ActionCallback {
         parameters: ActionParameters,
     ) {
         val appCtx = context.applicationContext
-        val outcome = runCatching {
+        val outcome = runCatchingCancellable {
             WallpaperRotationWorker.createExecutor(
                 appContext = appCtx,
                 useDefaultScheduleIfMissing = true,
@@ -180,7 +222,7 @@ class RotateNextWallpaperAction : ActionCallback {
             )
         }.getOrNull()
         if (outcome is RotationExecutionOutcome.Applied) {
-            KromaWallpaperWidgetProvider.requestRefresh(appCtx, outcome.title, outcome.filePath)
+            KromaGlanceWidget.updateAll(appCtx, outcome.title, outcome.filePath)
         } else {
             val openIntent = Intent(appCtx, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

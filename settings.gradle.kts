@@ -25,3 +25,5 @@ dependencyResolutionManagement {
 rootProject.name = "Kroma"
 
 include(":app")
+include(":baselineprofile")
+include(":macrobenchmark")

@@ -10,14 +10,15 @@ enum class DominantColorBucket(
     val key: String,
     val label: String,
     val swatchHex: Long,
+    val searchTerms: String,
 ) {
-    OBSIDIAN("obsidian", "Black / OLED", 0xFF0A0A0F),
-    SILVER("silver", "Silver / Light", 0xFFE2E8F0),
-    EMERALD("emerald", "Emerald / Teal", 0xFF10B981),
-    OCEAN("ocean", "Ocean Blue", 0xFF38BDF8),
-    VIOLET("violet", "Violet", 0xFF8B5CF6),
-    CRIMSON("crimson", "Crimson", 0xFFEF4444),
-    AMBER("amber", "Amber / Gold", 0xFFF59E0B),
+    OBSIDIAN("obsidian", "Black / OLED", 0xFF0A0A0F, "obsidian black dark minimalist amoled"),
+    SILVER("silver", "Silver / Light", 0xFFE2E8F0, "minimal white silver mist monochrome"),
+    EMERALD("emerald", "Emerald / Teal", 0xFF10B981, "emerald teal green forest aurora"),
+    OCEAN("ocean", "Ocean Blue", 0xFF38BDF8, "deep blue ocean nebula twilight"),
+    VIOLET("violet", "Violet", 0xFF8B5CF6, "violet purple lavender galaxy night"),
+    CRIMSON("crimson", "Crimson", 0xFFEF4444, "crimson red sunset magma mars"),
+    AMBER("amber", "Amber / Gold", 0xFFF59E0B, "amber gold desert sunset warm"),
     ;
 
     companion object {
@@ -99,5 +100,30 @@ object DominantColorHelper {
             return classifyBucket(dominantColorHex) == bucket
         }
         return dominantColorHex?.equals(trimmed, ignoreCase = true) == true
+    }
+
+    /**
+     * Same as [matchesFilter], but keeps items whose [dominantColorHex] is unknown/missing
+     * (for example, fresh remote API results before local color extraction runs).
+     */
+    fun matchesFilterOrUnknown(dominantColorHex: String?, filter: String?): Boolean {
+        if (filter.isNullOrBlank() || dominantColorHex.isNullOrBlank()) return true
+        return matchesFilter(dominantColorHex, filter)
+    }
+
+    fun toSearchTerms(filter: String?): String? {
+        if (filter.isNullOrBlank()) return null
+        val trimmed = filter.trim()
+        return DominantColorBucket.fromKey(trimmed)?.searchTerms
+            ?: classifyBucket(trimmed)?.searchTerms
+    }
+
+    fun appendColorTermsToQuery(queryText: String, colorFilter: String?): String {
+        val terms = toSearchTerms(colorFilter) ?: return queryText
+        val trimmedQuery = queryText.trim()
+        if (trimmedQuery.isEmpty()) return terms
+        val existingTokens = trimmedQuery.lowercase().split(Regex("\\s+")).toSet()
+        val additions = terms.split(' ').filter { it.lowercase() !in existingTokens }
+        return if (additions.isEmpty()) trimmedQuery else "$trimmedQuery ${additions.joinToString(" ")}"
     }
 }

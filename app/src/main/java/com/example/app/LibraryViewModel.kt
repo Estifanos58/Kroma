@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.KromaApplication
+import com.example.core.coroutines.runCatchingCancellable
 import com.example.data.local.toDomain
 import com.example.data.local.toWallpaper
 import com.example.domain.model.DownloadRecord
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -48,11 +50,9 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     val downloads: StateFlow<List<DownloadRecord>> = container.downloadManager.downloads
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val downloadedWallpapers: StateFlow<List<Wallpaper>> = container.database.wallpaperDao().observeAll()
-        .map { list ->
-            list.map { it.toDomain() }
-                .filter { !it.localFilePath.isNullOrBlank() && it.mediaType == MediaType.IMAGE }
-        }
+    val downloadedWallpapers: StateFlow<List<Wallpaper>> = container.database.wallpaperDao().observeDownloadedImages()
+        .map { list -> list.map { it.toDomain() } }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val collections: StateFlow<List<UserCollection>> = container.libraryRepository.collections
@@ -69,7 +69,8 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         localMedia,
     ) { dbWallpapers, locals ->
         (locals.map { it.toWallpaper() } + dbWallpapers).distinctBy { it.id }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _openCollectionId = MutableStateFlow<String?>(null)
     val openCollectionId: StateFlow<String?> = _openCollectionId.asStateFlow()
@@ -224,7 +225,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun exportCollectionsToUri(uri: Uri) {
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
-                runCatching {
+                runCatchingCancellable {
                     val json = container.libraryRepository.buildBackupJsonString(collections.value, favoriteIds.value)
                     getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(json.toByteArray(Charsets.UTF_8))

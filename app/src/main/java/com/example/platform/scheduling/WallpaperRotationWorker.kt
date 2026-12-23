@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.KromaApplication
+import com.example.core.coroutines.runCatchingCancellable
 import com.example.core.database.HistoryEntity
 import com.example.core.database.KromaDatabase
 import com.example.core.database.ScreenWallpaperStateEntity
@@ -24,7 +25,7 @@ import com.example.domain.model.WallpaperQuery
 import com.example.domain.model.WallpaperTarget
 import com.example.domain.policy.RotationLogic
 import com.example.platform.wallpaper.WallpaperApplyManager
-import com.example.platform.widget.KromaWallpaperWidgetProvider
+import com.example.platform.widget.KromaGlanceWidget
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 
@@ -80,7 +81,7 @@ class WallpaperRotationWorker(
                         if (existing != null) {
                             existing
                         } else if (useDefaultScheduleIfMissing) {
-                            val settings = runCatching { settingsRepo.settingsFlow.first() }.getOrDefault(AppSettings())
+                            val settings = runCatchingCancellable { settingsRepo.settingsFlow.first() }.getOrDefault(AppSettings())
                             RotationSchedule(
                                 playlistId = "default_amoled",
                                 enabled = false,
@@ -106,7 +107,7 @@ class WallpaperRotationWorker(
                         screenStateDao.getByScreen(otherScreenTarget.name)?.currentWallpaperId
                             ?: playlistDao.getScheduleById(otherSlotId)?.lastAppliedId
                     },
-                    loadSettings = { runCatching { settingsRepo.settingsFlow.first() }.getOrDefault(AppSettings()) },
+                    loadSettings = { runCatchingCancellable { settingsRepo.settingsFlow.first() }.getOrDefault(AppSettings()) },
                     loadPlaylist = { id -> playlistDao.getById(id)?.toDomain() },
                     loadLocalImages = {
                         val downloaded = wallpaperDao.getDownloaded().map { it.toDomain() }
@@ -179,7 +180,7 @@ class WallpaperRotationWorker(
                     },
                     notifyApplied = { _, _ -> },
                     refreshWidget = { title, filePath ->
-                        KromaWallpaperWidgetProvider.requestRefresh(appContext, title, filePath)
+                        KromaGlanceWidget.requestRefresh(appContext, title, filePath)
                     },
                     isSystemDarkMode = { RotationTriggerEvaluator.isSystemDarkMode(appContext) },
                 ),

@@ -283,7 +283,9 @@ fun ExploreScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("explore_grid"),
             ) {
                 if (isLoading && results.isEmpty()) {
                     items(8, key = { "explore_skel_$it" }, contentType = { "skeleton" }) { LoadingSkeletonCard() }

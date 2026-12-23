@@ -1,7 +1,6 @@
 package com.example.core.network
 
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import java.util.concurrent.ConcurrentHashMap
@@ -12,7 +11,6 @@ object NetworkClientFactory {
 
     val moshi: Moshi by lazy {
         Moshi.Builder()
-            .addLast(KotlinJsonAdapterFactory())
             .build()
     }
 
@@ -47,6 +45,15 @@ object NetworkClientFactory {
         }
         return builder.build()
     }
+
+    /**
+     * OkHttp client for wallpaper search APIs with an 8-second call timeout so a slow
+     * provider never stalls progressive discovery feeds. Never used for media downloads.
+     */
+    fun createSearchOkHttpClient(baseApiClient: OkHttpClient): OkHttpClient =
+        baseApiClient.newBuilder()
+            .callTimeout(8, TimeUnit.SECONDS)
+            .build()
 
     /**
      * Dedicated OkHttp client for Coil image loading and full-resolution media downloads.

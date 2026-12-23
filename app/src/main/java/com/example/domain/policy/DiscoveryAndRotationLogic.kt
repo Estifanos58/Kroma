@@ -54,10 +54,21 @@ object DiscoveryLogic {
             .toList()
     }
 
-    fun filterAndSort(items: List<Wallpaper>, query: WallpaperQuery): List<Wallpaper> {
+    fun filterAndSort(items: List<Wallpaper>, query: WallpaperQuery): List<Wallpaper> =
+        filterAndSortInternal(items, query, matchText = true, allowUnknownColor = false)
+
+    fun filterAndSortRemote(items: List<Wallpaper>, query: WallpaperQuery): List<Wallpaper> =
+        filterAndSortInternal(items, query, matchText = false, allowUnknownColor = true)
+
+    private fun filterAndSortInternal(
+        items: List<Wallpaper>,
+        query: WallpaperQuery,
+        matchText: Boolean,
+        allowUnknownColor: Boolean,
+    ): List<Wallpaper> {
         val q = query.text.trim().lowercase(Locale.US)
         val filtered = items.filter { item ->
-            val matchesText = q.isEmpty() ||
+            val matchesText = !matchText || q.isEmpty() ||
                 item.title.lowercase(Locale.US).contains(q) ||
                 item.description.lowercase(Locale.US).contains(q) ||
                 item.creator.lowercase(Locale.US).contains(q) ||
@@ -69,7 +80,11 @@ object DiscoveryLogic {
             val matchesHeight = query.minHeight <= 0 || item.height == 0 || item.height >= query.minHeight
             val matchesLicense = query.licenseAllowList.isEmpty() || item.license.licenseId in query.licenseAllowList
             val matchesProvider = query.providerFilter.isNullOrBlank() || item.providerId == query.providerFilter
-            val matchesColor = DominantColorHelper.matchesFilter(item.dominantColor, query.dominantColor)
+            val matchesColor = if (allowUnknownColor) {
+                DominantColorHelper.matchesFilterOrUnknown(item.dominantColor, query.dominantColor)
+            } else {
+                DominantColorHelper.matchesFilter(item.dominantColor, query.dominantColor)
+            }
             matchesText && matchesType && matchesOrientation && matchesWidth &&
                 matchesHeight && matchesLicense && matchesProvider && matchesColor
         }

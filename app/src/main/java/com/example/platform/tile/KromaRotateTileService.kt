@@ -8,6 +8,7 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.example.MainActivity
 import com.example.R
+import com.example.core.coroutines.runCatchingCancellable
 import com.example.core.database.KromaDatabase
 import com.example.data.local.toDomain
 import com.example.platform.scheduling.RotationExecutionOutcome
@@ -34,7 +35,7 @@ class KromaRotateTileService : TileService() {
         super.onStartListening()
         tileScope.launch {
             val db = KromaDatabase.getInstance(applicationContext)
-            val schedule = runCatching { db.playlistDao().getSchedule()?.toDomain() }.getOrNull()
+            val schedule = runCatchingCancellable { db.playlistDao().getSchedule()?.toDomain() }.getOrNull()
             val isScheduledActive = schedule?.enabled == true && !schedule.paused
             val subtitle = when {
                 isRotating -> getString(R.string.qs_tile_rotate_switching)
@@ -57,7 +58,7 @@ class KromaRotateTileService : TileService() {
         renderTile(state = Tile.STATE_ACTIVE, subtitle = getString(R.string.qs_tile_rotate_switching))
 
         tileScope.launch {
-            val outcome = runCatching {
+            val outcome = runCatchingCancellable {
                 WallpaperRotationWorker.createExecutor(
                     appContext = applicationContext,
                     useDefaultScheduleIfMissing = true,

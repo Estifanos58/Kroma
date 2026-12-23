@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.core.coroutines.runCatchingCancellable
 import com.example.domain.model.UploadQuotaStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -121,7 +122,7 @@ internal class CommunityAuthManager(
                 .post(payload)
                 .build()
 
-            runCatching {
+            runCatchingCancellable {
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         if (resp.code == 400 || resp.code == 401 || resp.code == 403) {
@@ -185,7 +186,7 @@ internal class CommunityAuthManager(
                 .header("apikey", supabaseAnonKey())
                 .post(body)
                 .build()
-            runCatching {
+            runCatchingCancellable {
                 httpClient.newCall(req).execute().use { resp ->
                     val raw = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
@@ -244,7 +245,7 @@ internal class CommunityAuthManager(
             .header("apikey", supabaseAnonKey())
             .post(body)
             .build()
-        runCatching {
+        runCatchingCancellable {
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
@@ -281,7 +282,7 @@ internal class CommunityAuthManager(
 
     suspend fun fetchCurrentProfile() = withContext(Dispatchers.IO) {
         if (!hasSessionToken) return@withContext
-        runCatching {
+        runCatchingCancellable {
             executeAuthenticated { token ->
                 Request.Builder()
                     .url("${workerBaseUrl()}/api/me")
@@ -314,7 +315,7 @@ internal class CommunityAuthManager(
             prev
         }
         if (!tokenToRevoke.isNullOrBlank() && isBackendConfigured()) {
-            runCatching {
+            runCatchingCancellable {
                 val req = Request.Builder()
                     .url("${supabaseUrl()}/auth/v1/logout")
                     .header("apikey", supabaseAnonKey())

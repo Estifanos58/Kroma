@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.core.coroutines.runCatchingCancellable
 import com.example.core.database.WallpaperDao
 import com.example.core.network.ProviderCircuitBreaker
 import com.example.data.local.toDomain
@@ -10,9 +11,17 @@ import com.example.domain.model.ProviderPage
 import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperQuery
 import com.example.domain.policy.DiscoveryLogic
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import com.example.domain.policy.DominantColorHelper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.last
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import com.example.core.network.NetworkClientFactory
 import com.squareup.moshi.Types
 import retrofit2.HttpException
@@ -32,7 +41,12 @@ class WallpaperDiscoveryRepository(
     suspend fun search(
         query: WallpaperQuery,
         forceRetry: Boolean = false,
-    ): ProviderPage<Wallpaper> = coroutineScope {
+    ): ProviderPage<Wallpaper> = searchProgressive(query, forceRetry).last()
+
+    fun searchProgressive(
+        query: WallpaperQuery,
+        forceRetry: Boolean = false,
+    ): Flow<ProviderPage<Wallpaper>> = channelFlow {
         if (forceRetry) {
             if (!query.providerFilter.isNullOrBlank()) {
                 circuitBreaker.reset(query.providerFilter)
@@ -48,10 +62,10 @@ class WallpaperDiscoveryRepository(
         val coolingDown = matchingConfigured.filter { !circuitBreaker.isAllowed(it.providerId) }
         val targets = matchingConfigured.filter { circuitBreaker.isAllowed(it.providerId) }
 
-        val issues = mutableListOf<ProviderIssue>()
+        val initialIssues = mutableListOf<ProviderIssue>()
         coolingDown.forEach { provider ->
             val waitSec = ((circuitBreaker.remainingCooldownMs(provider.providerId) + 999L) / 1000L).coerceAtLeast(1L)
-            issues += ProviderIssue(
+            initialIssues += ProviderIssue(
                 providerId = provider.providerId,
                 message = "${provider.displayName} is pausing briefly (${waitSec}s). Tap Retry to probe now.",
                 isRateLimited = true,
@@ -72,108 +86,135 @@ class WallpaperDiscoveryRepository(
                 }
                 else -> "No matching providers configured."
             }
-            return@coroutineScope ProviderPage(
-                items = emptyList(),
-                page = query.page,
-                hasMore = false,
-                providerId = explicitFilter ?: "aggregated",
-                errors = if (allDisabled) {
-                    listOf(
-                        ProviderIssue(
-                            providerId = explicitFilter ?: "aggregated",
-                            message = disabledMessage,
-                            isNotConfigured = true,
-                        ),
-                    )
-                } else {
-                    issues
-                },
+            send(
+                ProviderPage(
+                    items = emptyList(),
+                    page = query.page,
+                    hasMore = false,
+                    providerId = explicitFilter ?: "aggregated",
+                    errors = if (allDisabled) {
+                        listOf(
+                            ProviderIssue(
+                                providerId = explicitFilter ?: "aggregated",
+                                message = disabledMessage,
+                                isNotConfigured = true,
+                            ),
+                        )
+                    } else {
+                        initialIssues
+                    },
+                ),
             )
+            return@channelFlow
         }
 
-        val results = targets.map { provider ->
-            async {
-                runCatching {
-                    val page = provider.search(query)
-                    circuitBreaker.recordSuccess(provider.providerId)
-                    page
-                }.getOrElse { error ->
-                    val httpError = error as? HttpException
-                    val httpCode = httpError?.code()
-                    val isRateLimit = httpCode == 429
-                    val isOffline = error is IOException
-                    val upstreamMessage = httpError?.let { extractUpstreamErrorMessage(it) }
-                    circuitBreaker.recordFailure(provider.providerId, isRateLimit = isRateLimit)
-                    ProviderPage(
-                        items = emptyList(),
-                        page = query.page,
-                        hasMore = false,
-                        providerId = provider.providerId,
-                        errors = listOf(
-                            ProviderIssue(
+        val providerQuery = if (!query.dominantColor.isNullOrBlank()) {
+            query.copy(text = DominantColorHelper.appendColorTermsToQuery(query.text, query.dominantColor))
+        } else {
+            query
+        }
+
+        val completedPages = mutableListOf<ProviderPage<Wallpaper>>()
+        val emitMutex = Mutex()
+
+        coroutineScope {
+            targets.forEach { provider ->
+                launch {
+                    val page = try {
+                        runCatchingCancellable {
+                            val res = provider.search(providerQuery)
+                            circuitBreaker.recordSuccess(provider.providerId)
+                            res
+                        }.getOrElse { error ->
+                            val httpError = error as? HttpException
+                            val httpCode = httpError?.code()
+                            val isRateLimit = httpCode == 429
+                            val isOffline = error is IOException
+                            val upstreamMessage = httpError?.let { extractUpstreamErrorMessage(it) }
+                            circuitBreaker.recordFailure(provider.providerId, isRateLimit = isRateLimit)
+                            ProviderPage(
+                                items = emptyList(),
+                                page = query.page,
+                                hasMore = false,
                                 providerId = provider.providerId,
-                                message = when {
-                                    isRateLimit -> "${provider.displayName} rate limit reached (HTTP 429)."
-                                    isOffline -> "${provider.displayName} could not be reached."
-                                    httpCode == 401 || httpCode == 403 -> {
-                                        val suffix = upstreamMessage?.let { " $it" }.orEmpty()
-                                        "${provider.displayName} rejected the API key (HTTP $httpCode). Check Settings > Provider API Keys.$suffix"
-                                    }
-                                    httpCode != null && upstreamMessage != null ->
-                                        "${provider.displayName} returned HTTP $httpCode: $upstreamMessage"
-                                    httpCode != null -> "${provider.displayName} returned HTTP $httpCode."
-                                    else -> "${provider.displayName} temporarily unavailable."
-                                },
-                                isRateLimited = isRateLimit,
-                                isOffline = isOffline,
+                                errors = listOf(
+                                    ProviderIssue(
+                                        providerId = provider.providerId,
+                                        message = when {
+                                            isRateLimit -> "${provider.displayName} rate limit reached (HTTP 429)."
+                                            isOffline -> "${provider.displayName} could not be reached."
+                                            httpCode == 401 || httpCode == 403 -> {
+                                                val suffix = upstreamMessage?.let { " $it" }.orEmpty()
+                                                "${provider.displayName} rejected the API key (HTTP $httpCode). Check Settings > Provider API Keys.$suffix"
+                                            }
+                                            httpCode != null && upstreamMessage != null ->
+                                                "${provider.displayName} returned HTTP $httpCode: $upstreamMessage"
+                                            httpCode != null -> "${provider.displayName} returned HTTP $httpCode."
+                                            else -> "${provider.displayName} temporarily unavailable."
+                                        },
+                                        isRateLimited = isRateLimit,
+                                        isOffline = isOffline,
+                                    ),
+                                ),
+                            )
+                        }
+                    } catch (ce: CancellationException) {
+                        close(ce)
+                        throw ce
+                    }
+
+                    val newEntities = withContext(Dispatchers.Default) {
+                        DiscoveryLogic.filterAndSortRemote(page.items, query).map { it.toEntity() }
+                    }
+                    if (newEntities.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            wallpaperDao.upsertAllPreservingLocal(newEntities)
+                        }
+                    }
+
+                    emitMutex.withLock {
+                        completedPages += page
+                        val isFinal = completedPages.size == targets.size
+                        val merged = mutableListOf<Wallpaper>()
+                        val issues = initialIssues.toMutableList()
+                        var hasMore = false
+                        var anySucceeded = false
+                        completedPages.forEach { p ->
+                            if (p.errors.isEmpty()) anySucceeded = true
+                            merged += p.items
+                            issues += p.errors
+                            if (p.hasMore) hasMore = true
+                        }
+                        val normalizedIssues = if (anySucceeded || !isFinal) {
+                            issues.map { issue -> if (issue.isOffline) issue.copy(isOffline = false) else issue }
+                        } else {
+                            issues
+                        }
+                        val filtered = withContext(Dispatchers.Default) {
+                            val interleaved = interleaveByProvider(merged)
+                            DiscoveryLogic.filterAndSortRemote(interleaved, query)
+                        }
+                        send(
+                            ProviderPage(
+                                items = filtered,
+                                page = query.page,
+                                hasMore = hasMore,
+                                providerId = query.providerFilter ?: "aggregated",
+                                errors = normalizedIssues.distinctBy { it.providerId },
                             ),
-                        ),
-                    )
+                        )
+                    }
                 }
             }
-        }.awaitAll()
-
-        val merged = mutableListOf<Wallpaper>()
-        var hasMore = false
-        var anySucceeded = false
-        results.forEach { page ->
-            if (page.errors.isEmpty()) {
-                anySucceeded = true
-            }
-            merged += page.items
-            issues += page.errors
-            if (page.hasMore) hasMore = true
         }
-
-        // Only keep isOffline=true on issues when every attempted provider failed with a network IOException
-        val allAttemptedOffline = !anySucceeded &&
-            targets.isNotEmpty() &&
-            results.all { page -> page.items.isEmpty() && page.errors.any { it.isOffline } }
-        val normalizedIssues = if (anySucceeded) {
-            issues.map { issue -> if (issue.isOffline) issue.copy(isOffline = false) else issue }
-        } else if (allAttemptedOffline) {
-            issues
-        } else {
-            issues
-        }
-
-        val interleaved = interleaveByProvider(merged)
-        val filtered = DiscoveryLogic.filterAndSort(interleaved, query)
-        if (filtered.isNotEmpty()) {
-            wallpaperDao.upsertAll(filtered.map { it.toEntity() })
-        }
-
-        ProviderPage(
-            items = filtered,
-            page = query.page,
-            hasMore = hasMore,
-            providerId = query.providerFilter ?: "aggregated",
-            errors = normalizedIssues.distinctBy { it.providerId },
-        )
     }
 
-    suspend fun getCachedWallpapers(limit: Int = 40): List<Wallpaper> =
-        runCatching { wallpaperDao.getRecent(limit).map { it.toDomain() } }.getOrDefault(emptyList())
+    suspend fun getCachedWallpapers(limit: Int = 40): List<Wallpaper> = withContext(Dispatchers.IO) {
+        runCatchingCancellable {
+            val rows = wallpaperDao.getRecent(limit)
+            withContext(Dispatchers.Default) { rows.map { it.toDomain() } }
+        }.getOrDefault(emptyList())
+    }
 
     fun resetCircuitBreaker(providerId: String? = null) {
         if (providerId.isNullOrBlank()) circuitBreaker.resetAll()
@@ -181,19 +222,25 @@ class WallpaperDiscoveryRepository(
     }
 
     suspend fun getDetails(wallpaper: Wallpaper): Wallpaper {
-        val cached = wallpaperDao.getById(wallpaper.id)?.toDomain() ?: wallpaper
+        val cached = withContext(Dispatchers.IO) {
+            wallpaperDao.getById(wallpaper.id)?.toDomain()
+        } ?: wallpaper
         val provider = providers.firstOrNull { it.providerId == wallpaper.providerId } ?: return cached
         if (!provider.isConfigured || !circuitBreaker.isAllowed(provider.providerId)) return cached
-        return runCatching {
+        return runCatchingCancellable {
             provider.getDetails(wallpaper.providerItemId)?.let { detailed ->
                 val merged = detailed.copy(localFilePath = cached.localFilePath ?: detailed.localFilePath)
-                wallpaperDao.upsert(merged.toEntity())
+                withContext(Dispatchers.IO) {
+                    wallpaperDao.upsertPreservingLocal(merged.toEntity())
+                }
                 merged
             } ?: cached
         }.getOrDefault(cached)
     }
 
-    suspend fun getCachedById(id: String): Wallpaper? = wallpaperDao.getById(id)?.toDomain()
+    suspend fun getCachedById(id: String): Wallpaper? = withContext(Dispatchers.IO) {
+        wallpaperDao.getById(id)?.toDomain()
+    }
 
     private fun interleaveByProvider(items: List<Wallpaper>): List<Wallpaper> {
         val grouped = items.groupBy { it.providerId }.values.map { it.toMutableList() }

@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.example.core.coroutines.runCatchingCancellable
 import com.example.core.database.CollectionDao
 import com.example.core.database.CollectionEntity
 import com.example.core.database.CollectionItemCrossRef
@@ -27,9 +28,11 @@ import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperTarget
 import com.example.platform.media.MediaInspectorAndImporter
 import com.example.platform.wallpaper.WallpaperApplyManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -47,9 +50,15 @@ class LocalLibraryRepository(
     private val database: KromaDatabase? = null,
     private val screenWallpaperStateDao: ScreenWallpaperStateDao? = database?.screenWallpaperStateDao(),
 ) {
-    val allWallpapers: Flow<List<Wallpaper>> = wallpaperDao.observeAll().map { list -> list.map { it.toDomain() } }
-    val allLocalMedia: Flow<List<LocalMedia>> = localMediaDao.observeAll().map { list -> list.map { it.toDomain() } }
-    val favoriteIds: Flow<Set<String>> = favoriteDao.observeAll().map { list -> list.map { it.mediaId }.toSet() }
+    val allWallpapers: Flow<List<Wallpaper>> = wallpaperDao.observeAll()
+        .map { list -> list.map { it.toDomain() } }
+        .flowOn(Dispatchers.Default)
+    val allLocalMedia: Flow<List<LocalMedia>> = localMediaDao.observeAll()
+        .map { list -> list.map { it.toDomain() } }
+        .flowOn(Dispatchers.Default)
+    val favoriteIds: Flow<Set<String>> = favoriteDao.observeAll()
+        .map { list -> list.map { it.mediaId }.toSet() }
+        .flowOn(Dispatchers.Default)
 
     val homeWallpaperState: Flow<ScreenWallpaperState> =
         (screenWallpaperStateDao?.observeByScreen(WallpaperTarget.HOME.name) ?: flowOf(null))
@@ -61,28 +70,31 @@ class LocalLibraryRepository(
 
     val favoriteWallpapers: Flow<List<Wallpaper>> = combine(
         favoriteDao.observeAll(),
-        wallpaperDao.observeAll(),
-        localMediaDao.observeAll(),
+        wallpaperDao.observeFavoriteWallpapers(),
+        localMediaDao.observeFavoriteLocalMedia(),
     ) { favs, walls, locals ->
         val wallMap = walls.associateBy { it.id }
         val localMap = locals.associateBy { it.id }
         favs.mapNotNull { fav ->
             wallMap[fav.mediaId]?.toDomain() ?: localMap[fav.mediaId]?.toDomain()?.toWallpaper()
         }
-    }
+    }.flowOn(Dispatchers.Default)
 
     val collections: Flow<List<UserCollection>> = combine(
         collectionDao.observeCollections(),
-        collectionDao.observeAllCrossRefs(),
-        wallpaperDao.observeAll(),
-        localMediaDao.observeAll(),
-    ) { cols, refs, walls, locals ->
-        val refsByCol = refs.groupBy { it.collectionId }
-        val thumbMap = mutableMapOf<String, String>()
-        walls.forEach { thumbMap[it.id] = it.localFilePath?.let { p -> "file://$p" } ?: it.thumbnailUri }
-        locals.forEach { thumbMap[it.id] = it.managedFilePath?.let { p -> "file://$p" } ?: it.sourceUri }
+        collectionDao.observeCollectionThumbRows(),
+    ) { cols, thumbRows ->
+        val rowsByCol = thumbRows.groupBy { it.collectionId }
         cols.map { col ->
-            val items = refsByCol[col.id].orEmpty().sortedByDescending { it.addedAt }
+            val items = rowsByCol[col.id].orEmpty()
+            val cover = items.firstNotNullOfOrNull { row ->
+                val raw = row.rawPath?.takeIf { it.isNotBlank() } ?: return@firstNotNullOfOrNull null
+                if (row.isLocalFile && !raw.startsWith("file://") && !raw.startsWith("content://") && !raw.startsWith("http")) {
+                    "file://$raw"
+                } else {
+                    raw
+                }
+            }
             UserCollection(
                 id = col.id,
                 name = col.name,
@@ -92,34 +104,34 @@ class LocalLibraryRepository(
                 sortOrder = col.sortOrder,
                 isSystemCollection = col.isSystemCollection,
                 itemCount = items.size,
-                coverUri = items.firstNotNullOfOrNull { thumbMap[it.mediaId] },
+                coverUri = cover,
             )
         }
-    }
+    }.flowOn(Dispatchers.Default)
 
     val recentlyViewed: Flow<List<Wallpaper>> = historyFlow(HistoryType.VIEWED)
     val recentlyApplied: Flow<List<Wallpaper>> = historyFlow(HistoryType.APPLIED)
 
     private fun historyFlow(type: HistoryType): Flow<List<Wallpaper>> = combine(
         historyDao.observeByType(type.name),
-        wallpaperDao.observeAll(),
-        localMediaDao.observeAll(),
+        wallpaperDao.observeHistoryWallpapers(type.name),
+        localMediaDao.observeHistoryLocalMedia(type.name),
     ) { entries, walls, locals ->
         val wallMap = walls.associateBy { it.id }
         val localMap = locals.associateBy { it.id }
         entries.mapNotNull { entry ->
             wallMap[entry.mediaId]?.toDomain() ?: localMap[entry.mediaId]?.toDomain()?.toWallpaper()
         }.distinctBy { it.id }
-    }
+    }.flowOn(Dispatchers.Default)
 
     suspend fun toggleFavorite(wallpaper: Wallpaper): Boolean {
-        wallpaperDao.upsert(wallpaper.toEntity())
+        wallpaperDao.upsertPreservingLocal(wallpaper.toEntity())
         val currentlyFav = favoriteDao.isFavorite(wallpaper.id)
         return toggleFavoriteById(wallpaper.id, wallpaper.providerId, !currentlyFav)
     }
 
     suspend fun setFavorite(wallpaper: Wallpaper, favorite: Boolean) {
-        wallpaperDao.upsert(wallpaper.toEntity())
+        wallpaperDao.upsertPreservingLocal(wallpaper.toEntity())
         if (favorite) {
             favoriteDao.insert(FavoriteEntity(wallpaper.id, wallpaper.providerId, System.currentTimeMillis()))
         } else {
@@ -139,7 +151,7 @@ class LocalLibraryRepository(
     }
 
     suspend fun recordViewed(wallpaper: Wallpaper) {
-        wallpaperDao.upsert(wallpaper.toEntity())
+        wallpaperDao.upsertPreservingLocal(wallpaper.toEntity())
         historyDao.removePrevious(wallpaper.id, HistoryType.VIEWED.name)
         historyDao.insert(HistoryEntity(mediaId = wallpaper.id, type = HistoryType.VIEWED.name, timestamp = System.currentTimeMillis()))
     }
@@ -150,7 +162,7 @@ class LocalLibraryRepository(
         timestamp: Long = System.currentTimeMillis(),
     ) {
         runInTransaction {
-            wallpaperDao.upsert(wallpaper.toEntity())
+            wallpaperDao.upsertPreservingLocal(wallpaper.toEntity())
             historyDao.insert(
                 HistoryEntity(
                     mediaId = wallpaper.id,
@@ -191,7 +203,7 @@ class LocalLibraryRepository(
     suspend fun saveLocalMedia(entity: LocalMediaEntity, dominantColorHex: String? = null) {
         localMediaDao.upsert(entity)
         val wp = entity.toDomain().toWallpaper().copy(dominantColor = dominantColorHex)
-        wallpaperDao.upsert(wp.toEntity())
+        wallpaperDao.upsertPreservingLocal(wp.toEntity())
     }
 
     private suspend fun <T> runInTransaction(block: suspend () -> T): T =
@@ -269,13 +281,7 @@ class LocalLibraryRepository(
         if (wallpapers.isEmpty()) return
         runInTransaction {
             wallpapers.forEach { wp ->
-                val existing = wallpaperDao.getById(wp.id)
-                val merged = if (wp.localFilePath.isNullOrBlank() && !existing?.localFilePath.isNullOrBlank()) {
-                    wp.copy(localFilePath = existing.localFilePath)
-                } else {
-                    wp
-                }
-                wallpaperDao.upsert(merged.toEntity())
+                wallpaperDao.upsertPreservingLocal(wp.toEntity())
             }
             addToCollection(collectionId, wallpapers.map { it.id })
         }
@@ -287,14 +293,44 @@ class LocalLibraryRepository(
 
     fun observeCollectionMedia(collectionId: String): Flow<List<Wallpaper>> = combine(
         collectionDao.observeItems(collectionId),
-        wallpaperDao.observeAll(),
-        localMediaDao.observeAll(),
+        wallpaperDao.observeCollectionWallpapers(collectionId),
+        localMediaDao.observeCollectionLocalMedia(collectionId),
     ) { refs, walls, locals ->
         val wallMap = walls.associateBy { it.id }
         val localMap = locals.associateBy { it.id }
         refs.mapNotNull { ref ->
             wallMap[ref.mediaId]?.toDomain() ?: localMap[ref.mediaId]?.toDomain()?.toWallpaper()
         }
+    }.flowOn(Dispatchers.Default)
+
+    /**
+     * Deletes cached wallpaper rows older than [olderThanMs] only when unreferenced by
+     * favorites, collections, history, playlists, rotation schedules, downloads, local media,
+     * screen wallpaper state, edit recipes, or a non-empty localFilePath.
+     */
+    suspend fun pruneUnreferencedWallpapers(olderThanMs: Long): Int = runInTransaction {
+        val candidates = wallpaperDao.findPrunableIds(olderThanMs)
+        if (candidates.isEmpty()) return@runInTransaction 0
+        val protectedByPlaylists = mutableSetOf<String>()
+        database?.playlistDao()?.let { playlistDao ->
+            playlistDao.getAll().forEach { playlist ->
+                playlist.itemIdsCsv.split(',').forEach { id -> if (id.isNotBlank()) protectedByPlaylists += id.trim() }
+                playlist.excludedIdsCsv.split(',').forEach { id -> if (id.isNotBlank()) protectedByPlaylists += id.trim() }
+            }
+            playlistDao.getAllSchedules().forEach { schedule ->
+                schedule.lastAppliedId?.takeIf { it.isNotBlank() }?.let { protectedByPlaylists += it }
+                schedule.lastHomeAppliedId?.takeIf { it.isNotBlank() }?.let { protectedByPlaylists += it }
+                schedule.lastLockAppliedId?.takeIf { it.isNotBlank() }?.let { protectedByPlaylists += it }
+                schedule.recentAppliedIdsCsv.split(',').forEach { id -> if (id.isNotBlank()) protectedByPlaylists += id.trim() }
+            }
+        }
+        val toDelete = candidates.filterNot { it in protectedByPlaylists }
+        if (toDelete.isEmpty()) return@runInTransaction 0
+        var deleted = 0
+        toDelete.chunked(500).forEach { chunk ->
+            deleted += wallpaperDao.deleteByIds(chunk)
+        }
+        deleted
     }
 
     data class RestoreSummary(
@@ -371,7 +407,7 @@ class LocalLibraryRepository(
      *
      * Note: Backups are metadata-only (collections, item order, favorites) and do not embed media files.
      */
-    suspend fun importCollectionsMetadataJson(jsonString: String): Result<RestoreSummary> = runCatching {
+    suspend fun importCollectionsMetadataJson(jsonString: String): Result<RestoreSummary> = runCatchingCancellable {
         val root = JSONObject(jsonString)
         val format = root.optString("format", "").trim()
         require(format == "kroma-library-metadata-v1" || format == "kroma-library-metadata-v2") {

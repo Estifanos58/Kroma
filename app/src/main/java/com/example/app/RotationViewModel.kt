@@ -368,7 +368,7 @@ class RotationViewModel(app: Application) : AndroidViewModel(app) {
                     val prevTitle = container.database.wallpaperDao().getById(previousRow.mediaId)?.title
                         ?: container.database.localMediaDao().getById(previousRow.mediaId)?.title
                         ?: "previous wallpaper"
-                    com.example.platform.widget.KromaWallpaperWidgetProvider.requestRefresh(
+                    com.example.platform.widget.KromaGlanceWidget.requestRefresh(
                         getApplication(),
                         prevTitle,
                         prevFile.absolutePath,

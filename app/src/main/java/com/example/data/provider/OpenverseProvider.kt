@@ -1,5 +1,6 @@
 package com.example.data.provider
 
+import com.example.core.coroutines.runCatchingCancellable
 import com.example.data.local.orientationFromSize
 import com.example.domain.model.MediaType
 import com.example.domain.model.ProviderIssue
@@ -8,6 +9,9 @@ import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperQuery
 import com.example.domain.policy.LicensePolicy
 import com.squareup.moshi.Json
+import com.squareup.moshi.JsonClass
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import retrofit2.http.GET
 import retrofit2.http.Path
 import retrofit2.http.Query
@@ -27,6 +31,7 @@ interface OpenverseApi {
     suspend fun getImage(@Path("id") id: String): OpenverseImageDto
 }
 
+@JsonClass(generateAdapter = true)
 data class OpenverseSearchResponse(
     val result_count: Int = 0,
     val page_count: Int = 0,
@@ -34,6 +39,7 @@ data class OpenverseSearchResponse(
     val results: List<OpenverseImageDto> = emptyList(),
 )
 
+@JsonClass(generateAdapter = true)
 data class OpenverseImageDto(
     val id: String = "",
     val title: String? = null,
@@ -53,6 +59,7 @@ data class OpenverseImageDto(
     val source: String? = null,
 )
 
+@JsonClass(generateAdapter = true)
 data class OpenverseTagDto(val name: String? = null)
 
 class OpenverseProvider(
@@ -81,7 +88,9 @@ class OpenverseProvider(
                 else -> null
             },
         )
-        val normalized = response.results.mapNotNull { it.toDomain(query.categoryId) }
+        val normalized = withContext(Dispatchers.Default) {
+            response.results.mapNotNull { it.toDomain(query.categoryId) }
+        }
         return ProviderPage(
             items = normalized,
             page = query.page,
@@ -94,7 +103,10 @@ class OpenverseProvider(
     }
 
     override suspend fun getDetails(providerItemId: String): Wallpaper? {
-        return runCatching { api.getImage(providerItemId).toDomain(null) }.getOrNull()
+        return runCatchingCancellable {
+            val dto = api.getImage(providerItemId)
+            withContext(Dispatchers.Default) { dto.toDomain(null) }
+        }.getOrNull()
     }
 
     private fun OpenverseImageDto.toDomain(categoryId: String?): Wallpaper? {

@@ -11,13 +11,15 @@ import com.example.domain.model.WallpaperCategory
 import com.example.domain.model.WallpaperQuery
 import com.example.domain.policy.DiscoveryLogic
 import com.example.domain.policy.DominantColorBucket
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class DiscoveryFeedState(
     val dailyWallpaper: Wallpaper? = null,
@@ -87,57 +89,80 @@ class DiscoveryViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
 
-            val featuredDeferred = async {
-                container.discoveryRepository.search(
-                    WallpaperQuery(text = "mountain landscape photography", page = 1, pageSize = 14),
-                    forceRetry = forceRetry,
-                )
-            }
-            val spaceDeferred = async {
-                container.discoveryRepository.search(
-                    WallpaperQuery(text = "nebula galaxy earth", providerFilter = "nasa", page = 1, pageSize = 12),
-                    forceRetry = forceRetry,
-                )
-            }
-            val latestDeferred = async {
-                container.discoveryRepository.search(
-                    WallpaperQuery(text = "minimalist architecture nature", page = 1, pageSize = 14),
-                    forceRetry = forceRetry,
-                )
-            }
+            var latestFeatured = com.example.domain.model.ProviderPage<Wallpaper>(emptyList(), 1, false, "aggregated")
+            var latestSpace = com.example.domain.model.ProviderPage<Wallpaper>(emptyList(), 1, false, "nasa")
+            var latestLatest = com.example.domain.model.ProviderPage<Wallpaper>(emptyList(), 1, false, "aggregated")
+            val lock = Any()
 
-            val featuredPage = featuredDeferred.await()
-            val spacePage = spaceDeferred.await()
-            val latestPage = latestDeferred.await()
-
-            val freshTotal = featuredPage.items.size + spacePage.items.size + latestPage.items.size
-            val allErrors = (featuredPage.errors + spacePage.errors + latestPage.errors)
-                .distinctBy { err -> err.providerId }
-                .let { errs ->
-                    if (freshTotal > 0) errs.map { it.copy(isOffline = false) } else errs
+            fun publishHome(isDone: Boolean) {
+                val (fPage, sPage, lPage) = synchronized(lock) {
+                    Triple(latestFeatured, latestSpace, latestLatest)
                 }
+                val freshTotal = fPage.items.size + sPage.items.size + lPage.items.size
+                val allErrors = (fPage.errors + sPage.errors + lPage.errors)
+                    .distinctBy { err -> err.providerId }
+                    .let { errs ->
+                        if (freshTotal > 0 || !isDone) errs.map { it.copy(isOffline = false) } else errs
+                    }
 
-            _ui.update { prev ->
-                val nextFeatured = featuredPage.items.ifEmpty { prev.featured }
-                val nextSpace = spacePage.items.ifEmpty { prev.spaceFeed }
-                val nextLatest = latestPage.items.ifEmpty { prev.latest }
-                val combined = (nextFeatured + nextLatest + nextSpace).distinctBy { it.id }
-                val daily = if (freshTotal > 0) {
-                    DiscoveryLogic.selectWallpaperOfTheDay(
-                        (featuredPage.items + latestPage.items + spacePage.items).distinctBy { it.id },
+                _ui.update { prev ->
+                    val nextFeatured = fPage.items.ifEmpty { prev.featured }
+                    val nextSpace = sPage.items.ifEmpty { prev.spaceFeed }
+                    val nextLatest = lPage.items.ifEmpty { prev.latest }
+                    val combined = (nextFeatured + nextLatest + nextSpace).distinctBy { it.id }
+                    val daily = if (freshTotal > 0) {
+                        DiscoveryLogic.selectWallpaperOfTheDay(
+                            (fPage.items + lPage.items + sPage.items).distinctBy { it.id },
+                        )
+                    } else {
+                        prev.dailyWallpaper ?: DiscoveryLogic.selectWallpaperOfTheDay(combined)
+                    }
+                    prev.copy(
+                        dailyWallpaper = daily,
+                        featured = nextFeatured,
+                        spaceFeed = nextSpace,
+                        latest = nextLatest,
+                        isHomeLoading = !isDone,
+                        isShowingCachedHome = freshTotal == 0 && combined.isNotEmpty(),
+                        homeIssues = allErrors,
                     )
-                } else {
-                    prev.dailyWallpaper ?: DiscoveryLogic.selectWallpaperOfTheDay(combined)
                 }
-                prev.copy(
-                    dailyWallpaper = daily,
-                    featured = nextFeatured,
-                    spaceFeed = nextSpace,
-                    latest = nextLatest,
-                    isHomeLoading = false,
-                    isShowingCachedHome = freshTotal == 0 && combined.isNotEmpty(),
-                    homeIssues = allErrors,
-                )
+            }
+
+            coroutineScope {
+                launch {
+                    container.discoveryRepository.searchProgressive(
+                        WallpaperQuery(text = "mountain landscape photography", page = 1, pageSize = 14),
+                        forceRetry = forceRetry,
+                    ).collect { page ->
+                        synchronized(lock) { latestFeatured = page }
+                        publishHome(isDone = false)
+                    }
+                }
+                launch {
+                    container.discoveryRepository.searchProgressive(
+                        WallpaperQuery(text = "nebula galaxy earth", providerFilter = "nasa", page = 1, pageSize = 12),
+                        forceRetry = forceRetry,
+                    ).collect { page ->
+                        synchronized(lock) { latestSpace = page }
+                        publishHome(isDone = false)
+                    }
+                }
+                launch {
+                    container.discoveryRepository.searchProgressive(
+                        WallpaperQuery(text = "minimalist architecture nature", page = 1, pageSize = 14),
+                        forceRetry = forceRetry,
+                    ).collect { page ->
+                        synchronized(lock) { latestLatest = page }
+                        publishHome(isDone = false)
+                    }
+                }
+            }
+
+            publishHome(isDone = true)
+            withContext(Dispatchers.IO) {
+                val fourteenDaysAgo = System.currentTimeMillis() - 14L * 24 * 60 * 60 * 1000L
+                container.libraryRepository.pruneUnreferencedWallpapers(fourteenDaysAgo)
             }
         }
     }
@@ -161,15 +186,7 @@ class DiscoveryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectColorForExplore(bucket: DominantColorBucket) {
-        val colorQuery = when (bucket) {
-            DominantColorBucket.OBSIDIAN -> "obsidian black dark minimalist amoled"
-            DominantColorBucket.SILVER -> "minimal white silver mist monochrome"
-            DominantColorBucket.EMERALD -> "emerald teal green forest aurora"
-            DominantColorBucket.OCEAN -> "deep blue ocean nebula twilight"
-            DominantColorBucket.VIOLET -> "violet purple lavender galaxy night"
-            DominantColorBucket.CRIMSON -> "crimson red sunset magma mars"
-            DominantColorBucket.AMBER -> "amber gold desert sunset warm"
-        }
+        val colorQuery = bucket.searchTerms
         _ui.update {
             it.copy(
                 exploreQuery = WallpaperQuery(
@@ -203,19 +220,32 @@ class DiscoveryViewModel(app: Application) : AndroidViewModel(app) {
                     exploreIssues = if (reset) emptyList() else it.exploreIssues,
                 )
             }
-            val page = container.discoveryRepository.search(q, forceRetry = forceRetry)
-            _ui.update { state ->
-                val nextResults = when {
-                    reset && page.items.isNotEmpty() -> page.items
-                    reset && page.errors.isNotEmpty() -> state.exploreResults
-                    reset -> emptyList()
-                    else -> (state.exploreResults + page.items).distinctBy { it.id }
+            val baseResults = if (reset) emptyList() else _ui.value.exploreResults
+            var lastErrors: List<ProviderIssue> = emptyList()
+            var lastHasMore = false
+            container.discoveryRepository.searchProgressive(q, forceRetry = forceRetry).collect { page ->
+                lastErrors = page.errors
+                lastHasMore = page.hasMore
+                _ui.update { state ->
+                    val nextResults = when {
+                        reset && page.items.isNotEmpty() -> page.items
+                        reset && page.errors.isNotEmpty() -> state.exploreResults
+                        reset -> emptyList()
+                        else -> (baseResults + page.items).distinctBy { it.id }
+                    }
+                    state.copy(
+                        exploreResults = nextResults,
+                        exploreHasMore = page.hasMore,
+                        isExploreLoading = true,
+                        exploreIssues = page.errors,
+                    )
                 }
+            }
+            _ui.update { state ->
                 state.copy(
-                    exploreResults = nextResults,
-                    exploreHasMore = page.hasMore,
+                    exploreHasMore = lastHasMore,
                     isExploreLoading = false,
-                    exploreIssues = page.errors,
+                    exploreIssues = lastErrors,
                 )
             }
         }

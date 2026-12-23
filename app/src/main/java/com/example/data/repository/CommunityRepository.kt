@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import com.example.BuildConfig
+import com.example.core.coroutines.runCatchingCancellable
 import com.example.core.database.BlockedUserEntity
 import com.example.core.database.ModerationDao
 import com.example.core.database.ReportEntity
@@ -103,7 +104,7 @@ class CommunityRepository(
     suspend fun refreshBackendStatus(): Result<UploadQuotaStatus> = withContext(Dispatchers.IO) {
         if (!isBackendConfigured) return@withContext Result.success(defaultQuota())
         val req = Request.Builder().url("$workerBaseUrl/api/status").get().build()
-        runCatching {
+        runCatchingCancellable {
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("Status check failed (HTTP ${resp.code})")
                 val obj = JSONObject(resp.body?.string().orEmpty())
@@ -135,7 +136,7 @@ class CommunityRepository(
     private suspend fun fetchPosts(url: String, requireAuth: Boolean): Result<List<CommunityPost>> =
         withContext(Dispatchers.IO) {
             if (!isBackendConfigured) return@withContext Result.success(emptyList())
-            runCatching {
+            runCatchingCancellable {
                 val resp = if (requireAuth) {
                     authManager.executeAuthenticated { token ->
                         Request.Builder().url(url).header("Authorization", "Bearer $token").get().build()
@@ -316,7 +317,7 @@ class CommunityRepository(
         if (!authManager.hasSessionToken) {
             return@withContext Result.failure(IllegalStateException("Sign in required."))
         }
-        runCatching {
+        runCatchingCancellable {
             val resp = authManager.executeAuthenticated { token ->
                 Request.Builder()
                     .url("$workerBaseUrl/api/community/wallpapers/$postId")
@@ -334,7 +335,7 @@ class CommunityRepository(
         if (!authManager.hasSessionToken) {
             return@withContext Result.failure(IllegalStateException("Sign in required to like posts."))
         }
-        runCatching {
+        runCatchingCancellable {
             val resp = authManager.executeAuthenticated { token ->
                 Request.Builder()
                     .url("$workerBaseUrl/api/community/wallpapers/$postId/like")
@@ -363,7 +364,7 @@ class CommunityRepository(
             .put("reason", reason.trim())
             .toString()
             .toRequestBody("application/json".toMediaType())
-        runCatching {
+        runCatchingCancellable {
             val resp = authManager.executeAuthenticated { token ->
                 Request.Builder()
                     .url("$workerBaseUrl/api/moderation/actions")
@@ -387,7 +388,7 @@ class CommunityRepository(
     ): ReportEntry {
         val remoteSynced = if (isBackendConfigured && authManager.hasSessionToken) {
             withContext(Dispatchers.IO) {
-                runCatching {
+                runCatchingCancellable {
                     val payload = JSONObject()
                         .put("target_id", targetId)
                         .put("target_type", targetType)
@@ -425,7 +426,7 @@ class CommunityRepository(
         moderationDao.blockUser(BlockedUserEntity(userId, displayName, System.currentTimeMillis()))
         if (isBackendConfigured && authManager.hasSessionToken) {
             withContext(Dispatchers.IO) {
-                runCatching {
+                runCatchingCancellable {
                     val payload = JSONObject().put("blocked_id", userId)
                         .toString().toRequestBody("application/json".toMediaType())
                     authManager.executeAuthenticated { token ->
@@ -444,7 +445,7 @@ class CommunityRepository(
         moderationDao.unblockUser(userId)
         if (isBackendConfigured && authManager.hasSessionToken) {
             withContext(Dispatchers.IO) {
-                runCatching {
+                runCatchingCancellable {
                     authManager.executeAuthenticated { token ->
                         Request.Builder()
                             .url("$workerBaseUrl/api/blocks/$userId")

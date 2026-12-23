@@ -65,21 +65,7 @@
                 android:resource="@xml/kroma_live_wallpaper" />
         </service>
 
-        <!-- Home-screen Widget -->
-        <receiver
-            android:name=".platform.widget.KromaWallpaperWidgetProvider"
-            android:exported="true"
-            android:label="@string/widget_label">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.aistudio.kroma.vqnzxk.WIDGET_NEXT" />
-            </intent-filter>
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/kroma_widget_info" />
-        </receiver>
-
-        <!-- Jetpack Glance Home-screen Widget -->
+        <!-- Jetpack Glance Home-screen Widget (consolidated from legacy RemoteViews widget) -->
         <receiver
             android:name=".platform.widget.KromaGlanceWidgetReceiver"
             android:exported="true"

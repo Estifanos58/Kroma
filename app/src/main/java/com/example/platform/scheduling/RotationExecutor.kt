@@ -1,5 +1,6 @@
 package com.example.platform.scheduling
 
+import com.example.core.coroutines.runCatchingCancellable
 import com.example.domain.model.AppSettings
 import com.example.domain.model.MediaType
 import com.example.domain.model.RotationPlaylist
@@ -133,7 +134,7 @@ class RotationExecutor(private val deps: RotationDependencies) {
             if (deps.isNetworkAllowed(wifiOnly)) {
                 fetchAttempted = true
                 val exclude = (savedPlaylist?.excludedIds.orEmpty() + schedule.recentAppliedIds).toSet()
-                val fetched = runCatching { deps.fetchAndDownloadAmoled(exclude) }.getOrNull()
+                val fetched = runCatchingCancellable { deps.fetchAndDownloadAmoled(exclude) }.getOrNull()
                 if (fetched?.localFilePath != null && deps.fileExists(fetched.localFilePath)) {
                     availableLocal += fetched
                     effectiveIds = listOf(fetched.id)
@@ -310,7 +311,7 @@ class RotationExecutor(private val deps: RotationDependencies) {
         resetActiveTimerOnManualRun: Boolean,
     ): RotationExecutionOutcome {
         val otherScreenId = if (schedule.target != WallpaperTarget.BOTH) {
-            runCatching { deps.avoidOtherScreenId() }.getOrNull()
+            runCatchingCancellable { deps.avoidOtherScreenId() }.getOrNull()
         } else {
             null
         }
@@ -359,7 +360,7 @@ class RotationExecutor(private val deps: RotationDependencies) {
                 if (settings.rotationAutoFetchAmoled && amoledOnly && availableLocal.count { RotationLogic.isAmoledCandidate(it) } < 2) {
                     val wifiOnly = schedule.wifiOnlyDownloads || settings.wifiOnlyDownloads
                     if (deps.isNetworkAllowed(wifiOnly)) {
-                        runCatching {
+                        runCatchingCancellable {
                             deps.fetchAndDownloadAmoled(
                                 savedPlaylist?.excludedIds.orEmpty() + availableLocal.map { it.id }.toSet(),
                             )

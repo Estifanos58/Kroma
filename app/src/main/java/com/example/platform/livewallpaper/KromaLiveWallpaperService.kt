@@ -17,6 +17,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.service.wallpaper.WallpaperService
 import android.view.GestureDetector
@@ -27,6 +28,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.example.core.coroutines.runCatchingCancellable
 import com.example.core.database.KromaDatabase
 import com.example.core.datastore.SettingsRepository
 import com.example.domain.model.LiveWallpaperConfig
@@ -39,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -222,9 +225,7 @@ class KromaLiveWallpaperService : WallpaperService() {
             loadJob?.cancel()
             posterJob?.cancel()
             rotateJob?.cancel()
-            previousBitmap?.recycle()
             previousBitmap = null
-            posterBitmap?.recycle()
             posterBitmap = null
             engineScope.cancel()
             super.onDestroy()
@@ -233,7 +234,7 @@ class KromaLiveWallpaperService : WallpaperService() {
         private fun reloadConfigAndStart() {
             loadJob?.cancel()
             loadJob = engineScope.launch {
-                settingsRepo.liveConfigFlow.collect { latestConfig ->
+                settingsRepo.liveConfigFlow.distinctUntilChanged().collect { latestConfig ->
                     val mediaChanged = latestConfig.mode != config.mode ||
                         latestConfig.mediaPath != config.mediaPath ||
                         latestConfig.posterPath != config.posterPath ||
@@ -257,7 +258,7 @@ class KromaLiveWallpaperService : WallpaperService() {
                     } else {
                         releasePlayer()
                         if (mediaChanged || firstLoad || posterBitmap == null) {
-                            loadPosterBitmap()
+                            loadPosterOrGenerateAsync()
                         }
                         if (!ParallaxMath.isMotionActive(config.parallaxEnabled, config.batterySaver, config.parallaxIntensity)) {
                             motionState = ParallaxMotionState()
@@ -303,56 +304,54 @@ class KromaLiveWallpaperService : WallpaperService() {
         }
 
         private fun loadPosterOrGenerateAsync() {
+            val snapshot = config
             posterJob?.cancel()
             posterJob = engineScope.launch {
-                val loaded = withContext(Dispatchers.IO) {
-                    resolvePosterBitmap()
-                }
-                posterBitmap?.recycle()
+                val loaded = resolvePosterBitmap(snapshot)
+                if (!visibleState || !surfaceReady) return@launch
                 posterBitmap = loaded
-                drawStaticOrParallaxFrame()
+                invalidateLastDraw()
+                drawStaticOrParallaxFrame(force = true)
             }
         }
 
-        private fun resolvePosterBitmap(): Bitmap? {
+        private suspend fun resolvePosterBitmap(snapshot: LiveWallpaperConfig): Bitmap? = withContext(Dispatchers.IO) {
             // 1. Check explicit poster image path (never attempt BitmapFactory on video files)
-            if (config.posterPath.isNotBlank() && !isVideoFileName(config.posterPath)) {
-                val explicitPoster = File(config.posterPath)
+            if (snapshot.posterPath.isNotBlank() && !isVideoFileName(snapshot.posterPath)) {
+                val explicitPoster = File(snapshot.posterPath)
                 if (explicitPoster.exists()) {
                     WallpaperApplyManager.decodeBoundedBitmapWithExif(explicitPoster, maxDimension = 1920)
-                        ?.let { return it }
+                        ?.let { return@withContext it }
                 }
             }
 
             // 2. If mediaPath is a still image, decode directly with EXIF normalization
-            if (config.mediaPath.isNotBlank() && !isVideoFileName(config.mediaPath)) {
-                val imageFile = File(config.mediaPath)
+            if (snapshot.mediaPath.isNotBlank() && !isVideoFileName(snapshot.mediaPath)) {
+                val imageFile = File(snapshot.mediaPath)
                 if (imageFile.exists()) {
                     WallpaperApplyManager.decodeBoundedBitmapWithExif(imageFile, maxDimension = 1920)
-                        ?.let { return it }
+                        ?.let { return@withContext it }
                 }
             }
 
             // 3. If mediaPath is a video, extract a cached poster frame lazily
-            if (config.mediaPath.isNotBlank() && isVideoFileName(config.mediaPath)) {
-                val videoFile = File(config.mediaPath)
+            if (snapshot.mediaPath.isNotBlank() && isVideoFileName(snapshot.mediaPath)) {
+                val videoFile = File(snapshot.mediaPath)
                 if (videoFile.exists()) {
                     val derivedPoster = File(
                         File(applicationContext.filesDir, "posters").apply { mkdirs() },
                         "fallback_${videoFile.nameWithoutExtension}.jpg",
                     )
                     if (!derivedPoster.exists()) {
-                        kotlinx.coroutines.runBlocking {
-                            MediaInspectorAndImporter.extractVideoPoster(videoFile, derivedPoster, maxDimension = 1280)
-                        }
+                        MediaInspectorAndImporter.extractVideoPoster(videoFile, derivedPoster, maxDimension = 1280)
                     }
                     if (derivedPoster.exists()) {
                         WallpaperApplyManager.decodeBoundedBitmapWithExif(derivedPoster, maxDimension = 1920)
-                            ?.let { return it }
+                            ?.let { return@withContext it }
                     }
                 }
             }
-            return null
+            null
         }
 
         private fun isVideoFileName(path: String): Boolean {
@@ -360,10 +359,12 @@ class KromaLiveWallpaperService : WallpaperService() {
             return lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mkv") || lower.endsWith(".mov")
         }
 
-        private fun loadPosterBitmap() {
-            posterBitmap?.recycle()
-            posterBitmap = resolvePosterBitmap()
-        }
+        private fun lockFrameCanvas(holder: SurfaceHolder): Canvas? =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                holder.lockHardwareCanvas()
+            } else {
+                holder.lockCanvas()
+            }
 
         private fun cycleToNextWallpaperWithCrossfade() {
             if (rotateJob?.isActive == true) return
@@ -389,12 +390,11 @@ class KromaLiveWallpaperService : WallpaperService() {
                 } ?: return@launch
 
                 crossfadeAnimator?.cancel()
-                previousBitmap?.recycle()
                 previousBitmap = posterBitmap
                 posterBitmap = nextBitmap
                 config = config.copy(mediaPath = nextPath, posterPath = nextPath)
                 launch(Dispatchers.IO) {
-                    runCatching { settingsRepo.saveLiveWallpaperConfig(config) }
+                    runCatchingCancellable { settingsRepo.saveLiveWallpaperConfig(config) }
                 }
 
                 crossfadeAlpha = 0f
@@ -407,7 +407,6 @@ class KromaLiveWallpaperService : WallpaperService() {
                             drawStaticOrParallaxFrame(force = true)
                         }
                         if (crossfadeAlpha >= 0.999f) {
-                            previousBitmap?.recycle()
                             previousBitmap = null
                         }
                     }
@@ -489,7 +488,7 @@ class KromaLiveWallpaperService : WallpaperService() {
             try {
                 val bmp = posterBitmap
                 if (bmp == null || bmp.isRecycled) {
-                    canvas = holder.lockCanvas() ?: return
+                    canvas = lockFrameCanvas(holder) ?: return
                     drawGracefulObsidianFallback(canvas, canvas.width.toFloat(), canvas.height.toFloat())
                     invalidateLastDraw()
                     return
@@ -525,7 +524,7 @@ class KromaLiveWallpaperService : WallpaperService() {
                     }
                 }
 
-                canvas = holder.lockCanvas() ?: return
+                canvas = lockFrameCanvas(holder) ?: return
                 val w = canvas.width.toFloat()
                 val h = canvas.height.toFloat()
                 canvas.drawColor(Color.BLACK)

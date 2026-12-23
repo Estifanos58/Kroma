@@ -38,27 +38,28 @@ class KromaContainer(context: Context) {
     val database = KromaDatabase.getInstance(appContext)
     val settingsRepository = SettingsRepository(appContext)
     val apiHttpClient = NetworkClientFactory.createApiOkHttpClient(enableDebugLogs = false)
+    val searchHttpClient = NetworkClientFactory.createSearchOkHttpClient(apiHttpClient)
     val mediaHttpClient = NetworkClientFactory.createMediaOkHttpClient(enableDebugLogs = false)
     val httpClient = apiHttpClient
     val moshi = NetworkClientFactory.moshi
 
-    private fun retrofit(baseUrl: String): Retrofit = Retrofit.Builder()
+    private fun retrofit(baseUrl: String, client: okhttp3.OkHttpClient = apiHttpClient): Retrofit = Retrofit.Builder()
         .baseUrl(baseUrl)
-        .client(apiHttpClient)
+        .client(client)
         .addConverterFactory(MoshiConverterFactory.create(moshi))
         .build()
 
     val providerApiKeyStore: ProviderApiKeyStore = EncryptedProviderApiKeyStore(appContext)
 
-    val openverseProvider = OpenverseProvider(retrofit("https://api.openverse.org/").create(OpenverseApi::class.java))
-    val wikimediaProvider = WikimediaProvider(retrofit("https://commons.wikimedia.org/").create(WikimediaApi::class.java))
-    val nasaProvider = NasaProvider(retrofit("https://images-api.nasa.gov/").create(NasaApi::class.java))
+    val openverseProvider = OpenverseProvider(retrofit("https://api.openverse.org/", searchHttpClient).create(OpenverseApi::class.java))
+    val wikimediaProvider = WikimediaProvider(retrofit("https://commons.wikimedia.org/", searchHttpClient).create(WikimediaApi::class.java))
+    val nasaProvider = NasaProvider(retrofit("https://images-api.nasa.gov/", searchHttpClient).create(NasaApi::class.java))
     val smithsonianProvider = SmithsonianProvider(
-        api = retrofit("https://api.si.edu/").create(SmithsonianApi::class.java),
+        api = retrofit("https://api.si.edu/", searchHttpClient).create(SmithsonianApi::class.java),
         apiKeyProvider = { providerApiKeyStore.getKey(KeyedProviderType.SMITHSONIAN) },
     )
     val europeanaProvider = EuropeanaProvider(
-        api = retrofit("https://api.europeana.eu/").create(EuropeanaApi::class.java),
+        api = retrofit("https://api.europeana.eu/", searchHttpClient).create(EuropeanaApi::class.java),
         apiKeyProvider = { providerApiKeyStore.getKey(KeyedProviderType.EUROPEANA) },
     )
 

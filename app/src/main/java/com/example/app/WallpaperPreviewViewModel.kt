@@ -17,7 +17,7 @@ import com.example.platform.media.MediaInspectorAndImporter
 import com.example.platform.media.ProceduralParams
 import com.example.platform.media.ProceduralWallpaperGenerator
 import com.example.platform.wallpaper.ApplyWallpaperResult
-import com.example.platform.widget.KromaWallpaperWidgetProvider
+import com.example.platform.widget.KromaGlanceWidget
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -199,7 +199,7 @@ class WallpaperPreviewViewModel(app: Application) : AndroidViewModel(app) {
                 is ApplyWallpaperResult.Success -> {
                     val updatedWp = wp.copy(localFilePath = localPath)
                     container.libraryRepository.recordApplied(updatedWp, res.appliedTarget)
-                    KromaWallpaperWidgetProvider.requestRefresh(getApplication(), wp.title, file.absolutePath)
+                    KromaGlanceWidget.requestRefresh(getApplication(), wp.title, file.absolutePath)
                     _ui.update {
                         it.copy(
                             selectedWallpaper = if (it.selectedWallpaper?.id == wp.id) updatedWp else it.selectedWallpaper,
@@ -241,7 +241,7 @@ class WallpaperPreviewViewModel(app: Application) : AndroidViewModel(app) {
                 is ApplyWallpaperResult.Success -> {
                     val updatedWp = wp.copy(localFilePath = localPath)
                     container.libraryRepository.recordApplied(updatedWp, res.appliedTarget)
-                    KromaWallpaperWidgetProvider.requestRefresh(getApplication(), wp.title, file.absolutePath)
+                    KromaGlanceWidget.requestRefresh(getApplication(), wp.title, file.absolutePath)
                     _ui.update {
                         it.copy(
                             selectedWallpaper = if (it.selectedWallpaper?.id == wp.id) updatedWp else it.selectedWallpaper,

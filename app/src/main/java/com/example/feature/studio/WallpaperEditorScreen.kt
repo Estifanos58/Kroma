@@ -84,6 +84,7 @@ fun WallpaperEditorScreen(
     })
 
     var params by remember(sourceFile, initialParams) { mutableStateOf(initialParams) }
+    var dragStartParams by remember(sourceFile) { mutableStateOf<EditorParams?>(null) }
     val undoStack = remember(sourceFile) { mutableStateListOf<EditorParams>() }
     val redoStack = remember(sourceFile) { mutableStateListOf<EditorParams>() }
     var showOriginal by remember { mutableStateOf(false) }
@@ -97,6 +98,24 @@ fun WallpaperEditorScreen(
         redoStack.clear()
         params = next
         onSaveRecipe(next)
+    }
+
+    fun previewSliderChange(next: EditorParams) {
+        if (dragStartParams == null) {
+            dragStartParams = params
+        }
+        params = next
+    }
+
+    fun commitSliderChange() {
+        val before = dragStartParams
+        dragStartParams = null
+        if (before != null && before != params) {
+            undoStack.add(before)
+            if (undoStack.size > 20) undoStack.removeAt(0)
+            redoStack.clear()
+            onSaveRecipe(params)
+        }
     }
 
     LaunchedEffect(sourceFile) {
@@ -277,12 +296,12 @@ fun WallpaperEditorScreen(
                                     Text("Reset")
                                 }
                             }
-                            EditorSlider("Crop Zoom", params.cropZoom, 1f..3f) { pushParams(params.copy(cropZoom = it)) }
-                            EditorSlider("Brightness", params.brightness, -0.5f..0.5f) { pushParams(params.copy(brightness = it)) }
-                            EditorSlider("Contrast", params.contrast, 0.5f..1.8f) { pushParams(params.copy(contrast = it)) }
-                            EditorSlider("Saturation", params.saturation, 0f..2f) { pushParams(params.copy(saturation = it)) }
-                            EditorSlider("Warmth", params.warmth, -1f..1f) { pushParams(params.copy(warmth = it)) }
-                            EditorSlider("Blur", params.blurRadius, 0f..14f) { pushParams(params.copy(blurRadius = it)) }
+                            EditorSlider("Crop Zoom", params.cropZoom, 1f..3f, { previewSliderChange(params.copy(cropZoom = it)) }, ::commitSliderChange)
+                            EditorSlider("Brightness", params.brightness, -0.5f..0.5f, { previewSliderChange(params.copy(brightness = it)) }, ::commitSliderChange)
+                            EditorSlider("Contrast", params.contrast, 0.5f..1.8f, { previewSliderChange(params.copy(contrast = it)) }, ::commitSliderChange)
+                            EditorSlider("Saturation", params.saturation, 0f..2f, { previewSliderChange(params.copy(saturation = it)) }, ::commitSliderChange)
+                            EditorSlider("Warmth", params.warmth, -1f..1f, { previewSliderChange(params.copy(warmth = it)) }, ::commitSliderChange)
+                            EditorSlider("Blur", params.blurRadius, 0f..14f, { previewSliderChange(params.copy(blurRadius = it)) }, ::commitSliderChange)
                         }
                         1 -> {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -324,7 +343,7 @@ fun WallpaperEditorScreen(
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            EditorSlider("Text size", params.textSizeSp, 16f..56f) { params = params.copy(textSizeSp = it) }
+                            EditorSlider("Text size", params.textSizeSp, 16f..56f, { previewSliderChange(params.copy(textSizeSp = it)) }, ::commitSliderChange)
                         }
                     }
                 }
@@ -348,9 +367,21 @@ fun WallpaperEditorScreen(
 }
 
 @Composable
-private fun EditorSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+private fun EditorSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Float) -> Unit,
+    onChangeFinished: () -> Unit = {},
+) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f), modifier = Modifier.width(78.dp))
-        Slider(value = value, onValueChange = onChange, valueRange = range, modifier = Modifier.weight(1f))
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            onValueChangeFinished = onChangeFinished,
+            valueRange = range,
+            modifier = Modifier.weight(1f),
+        )
     }
 }

@@ -1,5 +1,6 @@
 package com.example.data.provider
 
+import com.example.core.coroutines.runCatchingCancellable
 import com.example.data.local.orientationFromSize
 import com.example.domain.model.MediaType
 import com.example.domain.model.ProviderPage
@@ -7,6 +8,9 @@ import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperQuery
 import com.example.domain.policy.LicensePolicy
 import com.squareup.moshi.Json
+import com.squareup.moshi.JsonClass
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import retrofit2.http.GET
 import retrofit2.http.Query
 
@@ -37,25 +41,30 @@ interface WikimediaApi {
     ): WikimediaResponse
 }
 
+@JsonClass(generateAdapter = true)
 data class WikimediaResponse(
     val query: WikimediaQueryBlock? = null,
     @Json(name = "continue") val continueBlock: WikimediaContinue? = null,
 )
 
+@JsonClass(generateAdapter = true)
 data class WikimediaQueryBlock(
     val pages: Map<String, WikimediaPageDto>? = null,
 )
 
+@JsonClass(generateAdapter = true)
 data class WikimediaContinue(
     val gsroffset: Int? = null,
 )
 
+@JsonClass(generateAdapter = true)
 data class WikimediaPageDto(
     val pageid: Long = 0L,
     val title: String = "",
     val imageinfo: List<WikimediaImageInfoDto>? = null,
 )
 
+@JsonClass(generateAdapter = true)
 data class WikimediaImageInfoDto(
     val url: String? = null,
     val thumburl: String? = null,
@@ -67,6 +76,7 @@ data class WikimediaImageInfoDto(
     val extmetadata: Map<String, WikimediaMetaValue>? = null,
 )
 
+@JsonClass(generateAdapter = true)
 data class WikimediaMetaValue(
     val value: String? = null,
 )
@@ -93,8 +103,10 @@ class WikimediaProvider(
             limit = query.pageSize.coerceIn(1, 20),
             offset = offset,
         )
-        val pages = response.query?.pages?.values.orEmpty()
-        val normalized = pages.mapNotNull { it.toDomain(query.categoryId) }
+        val normalized = withContext(Dispatchers.Default) {
+            val pages = response.query?.pages?.values.orEmpty()
+            pages.mapNotNull { it.toDomain(query.categoryId) }
+        }
         return ProviderPage(
             items = normalized,
             page = query.page,
@@ -104,8 +116,10 @@ class WikimediaProvider(
     }
 
     override suspend fun getDetails(providerItemId: String): Wallpaper? {
-        val res = runCatching { api.getByTitle(titles = providerItemId) }.getOrNull() ?: return null
-        return res.query?.pages?.values?.firstOrNull()?.toDomain(null)
+        val res = runCatchingCancellable { api.getByTitle(titles = providerItemId) }.getOrNull() ?: return null
+        return withContext(Dispatchers.Default) {
+            res.query?.pages?.values?.firstOrNull()?.toDomain(null)
+        }
     }
 
     private fun WikimediaPageDto.toDomain(categoryId: String?): Wallpaper? {

@@ -4,13 +4,57 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
+
+data class CollectionThumbRow(
+    val collectionId: String,
+    val mediaId: String,
+    val addedAt: Long,
+    val rawPath: String?,
+    val isLocalFile: Boolean,
+)
 
 @Dao
 interface WallpaperDao {
     @Query("SELECT * FROM wallpapers ORDER BY retrievedAt DESC")
     fun observeAll(): Flow<List<WallpaperEntity>>
+
+    @Query("SELECT w.* FROM wallpapers w INNER JOIN favorites f ON w.id = f.mediaId ORDER BY f.savedAt DESC")
+    fun observeFavoriteWallpapers(): Flow<List<WallpaperEntity>>
+
+    @Query(
+        "SELECT w.* FROM wallpapers w INNER JOIN (" +
+            "SELECT mediaId, MAX(timestamp) AS latestTs FROM history WHERE type = :type GROUP BY mediaId ORDER BY latestTs DESC LIMIT :limit" +
+            ") h ON w.id = h.mediaId ORDER BY h.latestTs DESC",
+    )
+    fun observeHistoryWallpapers(type: String, limit: Int = 50): Flow<List<WallpaperEntity>>
+
+    @Query(
+        "SELECT w.* FROM wallpapers w INNER JOIN collection_items ci ON w.id = ci.mediaId " +
+            "WHERE ci.collectionId = :collectionId ORDER BY ci.sortOrder ASC, ci.addedAt DESC",
+    )
+    fun observeCollectionWallpapers(collectionId: String): Flow<List<WallpaperEntity>>
+
+    @Query("SELECT * FROM wallpapers WHERE localFilePath IS NOT NULL AND localFilePath != '' AND mediaType = 'IMAGE' ORDER BY retrievedAt DESC")
+    fun observeDownloadedImages(): Flow<List<WallpaperEntity>>
+
+    @Query(
+        "SELECT id FROM wallpapers WHERE retrievedAt < :olderThanMs " +
+            "AND (localFilePath IS NULL OR localFilePath = '') " +
+            "AND id NOT IN (SELECT mediaId FROM favorites) " +
+            "AND id NOT IN (SELECT mediaId FROM collection_items) " +
+            "AND id NOT IN (SELECT mediaId FROM history) " +
+            "AND id NOT IN (SELECT mediaId FROM downloads) " +
+            "AND id NOT IN (SELECT id FROM local_media) " +
+            "AND id NOT IN (SELECT currentWallpaperId FROM screen_wallpaper_state WHERE currentWallpaperId IS NOT NULL) " +
+            "AND id NOT IN (SELECT mediaId FROM edit_recipes)",
+    )
+    suspend fun findPrunableIds(olderThanMs: Long): List<String>
+
+    @Query("DELETE FROM wallpapers WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>): Int
 
     @Query("SELECT * FROM wallpapers WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): WallpaperEntity?
@@ -36,6 +80,68 @@ interface WallpaperDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: WallpaperEntity)
 
+    @Transaction
+    suspend fun upsertAllPreservingLocal(items: List<WallpaperEntity>) {
+        if (items.isEmpty()) return
+        val existingById = items.map { it.id }
+            .chunked(500)
+            .flatMap { getByIds(it) }
+            .associateBy { it.id }
+        val merged = items.map { incoming ->
+            val existing = existingById[incoming.id] ?: return@map incoming
+            val keptLocalPath = existing.localFilePath?.takeIf { it.isNotBlank() }
+            val hasDownloadedFile = keptLocalPath != null
+            val keepExistingDims = hasDownloadedFile && existing.width > 0 && existing.height > 0
+            val resolvedWidth = if (keepExistingDims || (incoming.width <= 0 && existing.width > 0)) {
+                existing.width
+            } else {
+                incoming.width
+            }
+            val resolvedHeight = if (keepExistingDims || (incoming.height <= 0 && existing.height > 0)) {
+                existing.height
+            } else {
+                incoming.height
+            }
+            val resolvedAspect = if (keepExistingDims || (incoming.aspectRatio <= 0f && existing.aspectRatio > 0f)) {
+                existing.aspectRatio
+            } else {
+                incoming.aspectRatio
+            }
+            val resolvedOrientation = if (keepExistingDims || (incoming.orientation == "UNKNOWN" && existing.orientation != "UNKNOWN")) {
+                existing.orientation
+            } else {
+                incoming.orientation
+            }
+            val resolvedFileSize = if (hasDownloadedFile && existing.fileSizeBytes > 0L) {
+                existing.fileSizeBytes
+            } else if (incoming.fileSizeBytes <= 0L && existing.fileSizeBytes > 0L) {
+                existing.fileSizeBytes
+            } else {
+                incoming.fileSizeBytes
+            }
+            val resolvedColor = if (hasDownloadedFile && !existing.dominantColor.isNullOrBlank()) {
+                existing.dominantColor
+            } else {
+                incoming.dominantColor?.takeIf { it.isNotBlank() } ?: existing.dominantColor
+            }
+            incoming.copy(
+                localFilePath = keptLocalPath ?: incoming.localFilePath,
+                dominantColor = resolvedColor,
+                width = resolvedWidth,
+                height = resolvedHeight,
+                aspectRatio = resolvedAspect,
+                orientation = resolvedOrientation,
+                fileSizeBytes = resolvedFileSize,
+            )
+        }
+        upsertAll(merged)
+    }
+
+    @Transaction
+    suspend fun upsertPreservingLocal(item: WallpaperEntity) {
+        upsertAllPreservingLocal(listOf(item))
+    }
+
     @Query("UPDATE wallpapers SET localFilePath = :path WHERE id = :id")
     suspend fun updateLocalPath(id: String, path: String?)
 
@@ -60,6 +166,22 @@ interface WallpaperDao {
 interface LocalMediaDao {
     @Query("SELECT * FROM local_media ORDER BY importedAt DESC")
     fun observeAll(): Flow<List<LocalMediaEntity>>
+
+    @Query("SELECT l.* FROM local_media l INNER JOIN favorites f ON l.id = f.mediaId ORDER BY f.savedAt DESC")
+    fun observeFavoriteLocalMedia(): Flow<List<LocalMediaEntity>>
+
+    @Query(
+        "SELECT l.* FROM local_media l INNER JOIN (" +
+            "SELECT mediaId, MAX(timestamp) AS latestTs FROM history WHERE type = :type GROUP BY mediaId ORDER BY latestTs DESC LIMIT :limit" +
+            ") h ON l.id = h.mediaId ORDER BY h.latestTs DESC",
+    )
+    fun observeHistoryLocalMedia(type: String, limit: Int = 50): Flow<List<LocalMediaEntity>>
+
+    @Query(
+        "SELECT l.* FROM local_media l INNER JOIN collection_items ci ON l.id = ci.mediaId " +
+            "WHERE ci.collectionId = :collectionId ORDER BY ci.sortOrder ASC, ci.addedAt DESC",
+    )
+    fun observeCollectionLocalMedia(collectionId: String): Flow<List<LocalMediaEntity>>
 
     @Query("SELECT * FROM local_media WHERE origin = :origin ORDER BY importedAt DESC")
     fun observeByOrigin(origin: String): Flow<List<LocalMediaEntity>>
@@ -90,6 +212,17 @@ interface CollectionDao {
 
     @Query("SELECT * FROM collection_items")
     fun observeAllCrossRefs(): Flow<List<CollectionItemCrossRef>>
+
+    @Query(
+        "SELECT ci.collectionId AS collectionId, ci.mediaId AS mediaId, ci.addedAt AS addedAt, " +
+            "COALESCE(NULLIF(w.localFilePath, ''), NULLIF(l.managedFilePath, ''), NULLIF(w.thumbnailUri, ''), l.sourceUri) AS rawPath, " +
+            "((w.localFilePath IS NOT NULL AND w.localFilePath != '') OR (l.managedFilePath IS NOT NULL AND l.managedFilePath != '')) AS isLocalFile " +
+            "FROM collection_items ci " +
+            "LEFT JOIN wallpapers w ON ci.mediaId = w.id " +
+            "LEFT JOIN local_media l ON ci.mediaId = l.id " +
+            "ORDER BY ci.addedAt DESC",
+    )
+    fun observeCollectionThumbRows(): Flow<List<CollectionThumbRow>>
 
     @Query("SELECT * FROM collection_items WHERE collectionId = :collectionId ORDER BY sortOrder ASC, addedAt DESC")
     fun observeItems(collectionId: String): Flow<List<CollectionItemCrossRef>>
@@ -195,6 +328,9 @@ interface DownloadDao {
 interface PlaylistDao {
     @Query("SELECT * FROM playlists ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<PlaylistEntity>>
+
+    @Query("SELECT * FROM playlists")
+    suspend fun getAll(): List<PlaylistEntity>
 
     @Query("SELECT * FROM playlists WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): PlaylistEntity?

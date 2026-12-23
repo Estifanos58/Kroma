@@ -36,7 +36,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.app.CommunityViewModel
@@ -159,6 +162,7 @@ internal fun KromaKeepAliveTabHost(
  * Top-level Compose shell coordinating screen-scoped ViewModels, modals, snackbar messages,
  * and adaptive navigation (bottom floating bar on compact screens, rail on >= 600.dp).
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun KromaRootApp(
     discoveryViewModel: DiscoveryViewModel,
@@ -171,6 +175,7 @@ fun KromaRootApp(
     shortcutDestination: ShortcutDestination?,
 ) {
     val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
+    val isSettingsLoaded by settingsViewModel.isSettingsLoaded.collectAsStateWithLifecycle()
     val previewUi by previewViewModel.ui.collectAsStateWithLifecycle()
     val activeToast by messageBus.activeToast.collectAsStateWithLifecycle()
     val nav = rememberKromaNavState()
@@ -201,6 +206,14 @@ fun KromaRootApp(
             snackbarHostState.showSnackbar(it)
             messageBus.clear()
         }
+    }
+
+    if (!isSettingsLoaded) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {}
+        return
     }
 
     if (!settings.onboardingCompleted) {
@@ -260,11 +273,21 @@ fun KromaRootApp(
     if (selectedWp != null) {
         val favoriteIds by libraryViewModel.favoriteIds.collectAsStateWithLifecycle()
         val collections by libraryViewModel.collections.collectAsStateWithLifecycle()
+        val discoveryUi by discoveryViewModel.ui.collectAsStateWithLifecycle()
+        val similarItems = remember(
+            selectedWp.id,
+            discoveryUi.featured,
+            discoveryUi.latest,
+            discoveryUi.spaceFeed,
+            discoveryUi.exploreResults,
+        ) {
+            discoveryViewModel.getSimilarWallpapers(selectedWp)
+        }
         WallpaperDetailScreen(
             wallpaper = selectedWp,
             isFavorite = selectedWp.id in favoriteIds,
             downloadProgress = previewUi.downloadProgress,
-            similarItems = discoveryViewModel.getSimilarWallpapers(selectedWp),
+            similarItems = similarItems,
             collections = collections,
             statusMessage = previewUi.statusMessage,
             onBack = previewViewModel::closeDetail,
@@ -322,7 +345,9 @@ fun KromaRootApp(
     }
 
     Surface(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .semantics { testTagsAsResourceId = true },
         color = MaterialTheme.colorScheme.background,
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {

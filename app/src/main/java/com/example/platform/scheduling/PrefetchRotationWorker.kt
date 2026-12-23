@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.KromaApplication
+import com.example.core.coroutines.runCatchingCancellable
 import com.example.core.database.KromaDatabase
 import com.example.core.datastore.SettingsRepository
 import com.example.data.local.toDomain
@@ -25,7 +26,7 @@ class PrefetchRotationWorker(
 
     override suspend fun doWork(): Result {
         val container = (applicationContext as? KromaApplication)?.container ?: return Result.success()
-        val settings = runCatching { SettingsRepository(applicationContext).settingsFlow.first() }
+        val settings = runCatchingCancellable { SettingsRepository(applicationContext).settingsFlow.first() }
             .getOrDefault(AppSettings())
         if (!settings.rotationPrefetchWifiCharging) return Result.success()
 
@@ -48,14 +49,14 @@ class PrefetchRotationWorker(
             val alreadyLocal = entity.localFilePath?.let { File(it).exists() } == true
             if (alreadyLocal || entity.downloadUri.isNullOrBlank()) continue
             val wp = entity.toDomain()
-            val dl = runCatching { container.downloadManager.downloadWallpaper(wp) }.getOrNull()
+            val dl = runCatchingCancellable { container.downloadManager.downloadWallpaper(wp) }.getOrNull()
             if (dl?.isSuccess == true) downloadedCount++
         }
 
         // 2. If auto-fetch AMOLED is enabled and few dark images are cached locally, warm one more
         if (downloadedCount == 0 && settings.rotationAutoFetchAmoled) {
             val existing = db.wallpaperDao().getDownloaded().map { it.id }.toSet()
-            val page = runCatching {
+            val page = runCatchingCancellable {
                 container.discoveryRepository.search(
                     WallpaperQuery(
                         text = "dark obsidian night sky minimalist amoled",
@@ -69,7 +70,7 @@ class PrefetchRotationWorker(
             val pick = page?.items
                 ?.firstOrNull { it.id !in existing && it.license.isDownloadAllowed && RotationLogic.isAmoledCandidate(it) }
             if (pick != null) {
-                runCatching { container.downloadManager.downloadWallpaper(pick) }
+                runCatchingCancellable { container.downloadManager.downloadWallpaper(pick) }
             }
         }
 

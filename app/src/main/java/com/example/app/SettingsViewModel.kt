@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -28,8 +29,16 @@ import kotlinx.coroutines.withContext
 class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     private val container = (app as KromaApplication).container
 
-    val settings: StateFlow<AppSettings> = container.settingsRepository.settingsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
+    private val loadedSettings: StateFlow<AppSettings?> = container.settingsRepository.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val isSettingsLoaded: StateFlow<Boolean> = loadedSettings
+        .map { it != null }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, loadedSettings.value != null)
+
+    val settings: StateFlow<AppSettings> = loadedSettings
+        .map { it ?: AppSettings() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, loadedSettings.value ?: AppSettings())
 
     val providerKeysStatus: StateFlow<ProviderApiKeysStatus> = container.providerApiKeyStore.statusFlow
 
