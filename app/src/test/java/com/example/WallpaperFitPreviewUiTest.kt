@@ -156,8 +156,9 @@ class WallpaperFitPreviewUiTest {
     }
 
     @Test
-    fun defaultFitModeAndReset_preserveScreenSizedOriginalCanvasWithBorderMode() {
+    fun defaultFillModeAndReset_fillScreenWithoutAddedFiller_andFitShowsUncroppedOriginal() {
         var initialSpec: WallpaperCropSpec? = null
+        var fitSpec: WallpaperCropSpec? = null
         var afterResetSpec: WallpaperCropSpec? = null
 
         withTempCanonicalImage { canonicalFile ->
@@ -172,13 +173,22 @@ class WallpaperFitPreviewUiTest {
                         isDownloadingOriginal = false,
                         onBack = {},
                         onConfirmApply = { _, spec ->
-                            if (initialSpec == null) initialSpec = spec else afterResetSpec = spec
+                            when {
+                                initialSpec == null -> initialSpec = spec
+                                fitSpec == null -> fitSpec = spec
+                                else -> afterResetSpec = spec
+                            }
                         },
                     )
                 }
             }
             composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithTag("fit_border_BLACK").performClick()
+            composeTestRule.onNodeWithTag("fit_preview_confirm_button").performClick()
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag("fit_mode_FIT").performClick()
+            composeTestRule.onNodeWithTag("fit_border_BLUR").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("fit_border_COLOR").assertDoesNotExist()
             composeTestRule.onNodeWithTag("fit_preview_confirm_button").performClick()
             composeTestRule.waitForIdle()
 
@@ -189,13 +199,16 @@ class WallpaperFitPreviewUiTest {
             composeTestRule.waitForIdle()
         }
 
-        assertTrue(initialSpec?.isUncroppedOriginal == true)
-        assertEquals(OriginalBorderMode.BLACK, initialSpec?.borderMode)
+        assertEquals(false, initialSpec?.preserveOriginal)
         assertEquals(1080, initialSpec?.targetWidthPx)
         assertEquals(2400, initialSpec?.targetHeightPx)
 
-        assertTrue(afterResetSpec?.isUncroppedOriginal == true)
-        assertEquals(OriginalBorderMode.BLACK, afterResetSpec?.borderMode)
+        assertTrue(fitSpec?.isUncroppedOriginal == true)
+        assertEquals(OriginalBorderMode.BLACK, fitSpec?.borderMode)
+        assertEquals(1080, fitSpec?.targetWidthPx)
+        assertEquals(2400, fitSpec?.targetHeightPx)
+
+        assertEquals(false, afterResetSpec?.preserveOriginal)
         assertEquals(1080, afterResetSpec?.targetWidthPx)
         assertEquals(2400, afterResetSpec?.targetHeightPx)
     }
@@ -255,7 +268,9 @@ class WallpaperFitPreviewUiTest {
                 }
             }
             composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithTag("fit_border_COLOR").performClick()
+            composeTestRule.onNodeWithTag("fit_mode_FIT").performClick()
+            composeTestRule.onNodeWithTag("fit_border_COLOR").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("fit_border_BLUR").assertDoesNotExist()
             composeTestRule.onNodeWithTag("fit_target_LOCK").performClick()
             composeTestRule.waitForIdle()
 
@@ -268,7 +283,7 @@ class WallpaperFitPreviewUiTest {
         }
 
         assertEquals(WallpaperTarget.LOCK, appliedTarget)
-        assertEquals(OriginalBorderMode.COLOR, appliedSpec?.borderMode)
+        assertEquals(OriginalBorderMode.BLACK, appliedSpec?.borderMode)
         assertTrue(appliedSpec?.isUncroppedOriginal == true)
     }
 

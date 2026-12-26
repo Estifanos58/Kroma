@@ -72,7 +72,7 @@ internal fun ScreenStatusCard(
     val isPaused = schedule != null && schedule.enabled && schedule.paused
     val statusLabel = when {
         isPaused -> "Paused"
-        isActive -> "Active · ${schedule.interval.label}"
+        isActive -> schedule.interval.label
         else -> "Off"
     }
     val statusColor = when {
@@ -91,117 +91,77 @@ internal fun ScreenStatusCard(
     } else null
 
     val elapsedText = RotationLogic.formatElapsedDuration(lastSetAtMs, nowMs)
-    val nextRotationText = when {
-        isPaused -> "Paused"
-        nextRunMs != null -> "${RotationLogic.formatRemainingDuration(nextRunMs, nowMs)} (${fmt.format(Date(nextRunMs))})"
-        else -> "Rotation off"
-    }
     val wallpaperName = currentWallpaper?.title
         ?: currentWallpaperId?.let { "Saved wallpaper" }
-        ?: "No wallpaper tracked yet"
+        ?: "None yet"
 
     Surface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(18.dp),
         color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
         } else {
-            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f)
+            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f)
         },
         border = BorderStroke(
-            width = if (selected) 1.4.dp else 0.75.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.12f),
+            width = if (selected) 1.dp else 0.5.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.08f),
         ),
         modifier = modifier.testTag("${prefix}_status_card"),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Surface(
-                onClick = onSelect,
-                shape = RoundedCornerShape(14.dp),
-                color = if (selected) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                } else {
-                    Color.Transparent
-                },
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onSelect)
+                    .padding(vertical = 4.dp)
                     .testTag(cardTestTag),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(statusColor.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = statusColor,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(statusColor),
-                                )
-                                Text(
-                                    text = statusLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = statusColor,
-                                )
-                            }
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                    ) {
-                        Text(
-                            text = if (selected) "Editing" else "Edit",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = statusColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(statusColor),
+                    )
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColor,
+                    )
                 }
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 val previewModel = remember(currentWallpaper?.id, currentWallpaper?.localFilePath, currentWallpaper?.thumbnailUri, currentWallpaper?.previewUri) {
                     currentWallpaper?.let { wp ->
@@ -216,16 +176,16 @@ internal fun ScreenStatusCard(
                         contentDescription = "$title current wallpaper: $wallpaperName",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(width = 52.dp, height = 74.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .size(width = 44.dp, height = 62.dp)
+                            .clip(RoundedCornerShape(10.dp))
                             .testTag("${prefix}_wallpaper_preview"),
                     )
                 } else {
                     Box(
                         modifier = Modifier
-                            .size(width = 52.dp, height = 74.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f))
+                            .size(width = 44.dp, height = 62.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f))
                             .testTag("${prefix}_wallpaper_preview"),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -233,18 +193,18 @@ internal fun ScreenStatusCard(
                             imageVector = Icons.Rounded.Wallpaper,
                             contentDescription = "$title has no tracked wallpaper yet",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
 
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
                         text = wallpaperName,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -252,7 +212,7 @@ internal fun ScreenStatusCard(
                     )
                     if (!playlistTitle.isNullOrBlank()) {
                         Text(
-                            text = "Playlist: $playlistTitle",
+                            text = playlistTitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -265,17 +225,23 @@ internal fun ScreenStatusCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.testTag("${prefix}_elapsed_time"),
                     )
-                    Text(
-                        text = "Next: $nextRotationText",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("${prefix}_next_rotation"),
-                    )
+                    if (nextRunMs != null) {
+                        Text(
+                            text = "Next ${RotationLogic.formatRemainingDuration(nextRunMs, nowMs)} · ${fmt.format(Date(nextRunMs))}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("${prefix}_next_rotation"),
+                        )
+                    }
                     schedule?.configuredAt?.takeIf { schedule.enabled }?.let { setMs ->
                         Text(
-                            text = "Counting from: ${fmt.format(Date(setMs))}",
+                            text = "Since ${fmt.format(Date(setMs))}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag("${prefix}_counting_from"),
                         )
                     }
@@ -289,21 +255,21 @@ internal fun ScreenStatusCard(
                 OutlinedButton(
                     onClick = onRotateNow,
                     shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
                         .testTag("${prefix}_rotate_now_button"),
                 ) {
-                    Icon(Icons.Rounded.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Rotate ${if (prefix == "lock") "Lock" else "Home"}", maxLines = 1)
+                    Text("Next", maxLines = 1)
                 }
                 if (schedule?.enabled == true) {
                     OutlinedButton(
                         onClick = onTogglePause,
                         shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
+                        border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.14f)),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
@@ -312,7 +278,7 @@ internal fun ScreenStatusCard(
                         Icon(
                             imageVector = if (schedule.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(16.dp),
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(if (schedule.paused) "Resume" else "Pause", maxLines = 1)
@@ -332,16 +298,19 @@ internal fun HourStepper(
     decTag: String,
     incTag: String,
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onDecrement, modifier = Modifier.testTag(decTag)) {
-                Icon(Icons.Rounded.Remove, contentDescription = "Decrease $label hour")
-            }
-            Text(valueText, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-            IconButton(onClick = onIncrement, modifier = Modifier.testTag(incTag)) {
-                Icon(Icons.Rounded.Add, contentDescription = "Increase $label hour")
-            }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(end = 2.dp),
+        )
+        IconButton(onClick = onDecrement, modifier = Modifier.testTag(decTag)) {
+            Icon(Icons.Rounded.Remove, contentDescription = "Decrease $label hour", modifier = Modifier.size(18.dp))
+        }
+        Text(valueText, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
+        IconButton(onClick = onIncrement, modifier = Modifier.testTag(incTag)) {
+            Icon(Icons.Rounded.Add, contentDescription = "Increase $label hour", modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -349,7 +318,7 @@ internal fun HourStepper(
 @Composable
 internal fun RotationSwitchRow(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     checked: Boolean,
     testTag: String,
     onChange: (Boolean) -> Unit,
@@ -358,14 +327,16 @@ internal fun RotationSwitchRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onChange(!checked) }
-            .padding(vertical = 3.dp)
+            .padding(vertical = 2.dp)
             .testTag(testTag),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, style = MaterialTheme.typography.bodyMedium)
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (!subtitle.isNullOrBlank()) {
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         Switch(checked = checked, onCheckedChange = onChange)
     }

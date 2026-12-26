@@ -239,36 +239,7 @@ class PreviewVsRenderedImageTest {
         assertEquals(Color.YELLOW, blackOut.getPixel(150, 225))
         blackOut.recycle()
 
-        // 2. COLOR border mode: solid opaque custom border color
-        val customBorder = 0xFF334455L
-        val colorSpec = blackSpec.copy(
-            borderMode = com.example.domain.policy.OriginalBorderMode.COLOR,
-            borderColorHex = customBorder,
-        )
-        val colorOut = WallpaperApplyManager.renderExactCropBitmap(src, colorSpec, maxDimension = 2560).getOrThrow()
-        assertEquals(200, colorOut.width)
-        assertEquals(400, colorOut.height)
-        assertEquals(customBorder.toInt(), colorOut.getPixel(100, 20))
-        assertEquals(customBorder.toInt(), colorOut.getPixel(100, 380))
-        assertEquals(Color.RED, colorOut.getPixel(50, 175))
-        assertEquals(Color.YELLOW, colorOut.getPixel(150, 225))
-        colorOut.recycle()
-
-        // 3. BLUR border mode: non-black blurred border + crisp uncropped center
-        val blurSpec = blackSpec.copy(borderMode = com.example.domain.policy.OriginalBorderMode.BLUR)
-        val blurOut = WallpaperApplyManager.renderExactCropBitmap(src, blurSpec, maxDimension = 2560).getOrThrow()
-        assertEquals(200, blurOut.width)
-        assertEquals(400, blurOut.height)
-        val borderPx = blurOut.getPixel(100, 20)
-        assertTrue(
-            "Expected blurred non-black border pixel, got r=${Color.red(borderPx)} g=${Color.green(borderPx)} b=${Color.blue(borderPx)}",
-            Color.red(borderPx) + Color.green(borderPx) + Color.blue(borderPx) > 30,
-        )
-        assertEquals(Color.RED, blurOut.getPixel(50, 175))
-        assertEquals(Color.YELLOW, blurOut.getPixel(150, 225))
-        blurOut.recycle()
-
-        // 4. Downscales canvas proportionally if target exceeds maxDimension
+        // 2. Downscales canvas proportionally if target exceeds maxDimension
         val capped = WallpaperApplyManager.renderExactCropBitmap(src, blackSpec, maxDimension = 200).getOrThrow()
         assertEquals(100, capped.width)
         assertEquals(200, capped.height)
@@ -281,5 +252,31 @@ class PreviewVsRenderedImageTest {
         assertEquals(400, src.height)
         assertEquals(Color.RED, src.getPixel(100, 100))
         src.recycle()
+    }
+
+    @Test
+    fun renderExactCropBitmap_defaultFill_hasNoBlackBarsAndCropsOnlyExcessAxis() {
+        val wide = buildFourQuadrantBitmap(width = 800, height = 400)
+        val fillSpec = WallpaperCropSpec(
+            targetWidthPx = 200,
+            targetHeightPx = 400,
+        )
+        assertFalse(fillSpec.preserveOriginal)
+
+        val rect = WallpaperCropMath.computeSourceCropRect(wide.width, wide.height, fillSpec)
+        assertEquals(400, rect.height) // full height preserved (minimal crop)
+        assertEquals(200, rect.width)
+        assertEquals(300, rect.left) // centered horizontally
+
+        val out = WallpaperApplyManager.renderExactCropBitmap(wide, fillSpec, maxDimension = 2560).getOrThrow()
+        assertEquals(200, out.width)
+        assertEquals(400, out.height)
+        // Top and bottom rows contain real image colors, zero black bars
+        assertEquals(Color.RED, out.getPixel(20, 5))
+        assertEquals(Color.GREEN, out.getPixel(180, 5))
+        assertEquals(Color.BLUE, out.getPixel(20, 395))
+        assertEquals(Color.YELLOW, out.getPixel(180, 395))
+        out.recycle()
+        wide.recycle()
     }
 }

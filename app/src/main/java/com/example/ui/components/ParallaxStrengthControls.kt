@@ -178,7 +178,7 @@ fun ParallaxStrengthControlBlock(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "Gyroscope strength",
+                text = "Strength",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -263,11 +263,11 @@ fun ParallaxStrengthControlBlock(
         }
 
         val statusText = when {
-            !enabled -> "Enable parallax depth to activate gyroscope motion."
-            batterySaver -> "Battery-saving mode pauses gyroscope sensor tracking."
-            norm <= 0.01f -> "Depth strength is 0% — live wallpaper stays still."
-            sensorType == ParallaxSensorType.NONE -> "No gyroscope detected — launcher scroll parallax still works."
-            else -> "${sensorType.displayName} active · ${overscan}% zoom overscan prevents edge gaps."
+            !enabled -> "Off"
+            batterySaver -> "Paused (battery saver)"
+            norm <= 0.01f -> "Static (0%)"
+            sensorType == ParallaxSensorType.NONE -> "Scroll parallax only"
+            else -> "${sensorType.displayName} · ${overscan}% overscan"
         }
         val statusIcon = when {
             !enabled || norm <= 0.01f -> Icons.Rounded.SensorsOff
@@ -282,7 +282,7 @@ fun ParallaxStrengthControlBlock(
                 imageVector = statusIcon,
                 contentDescription = null,
                 tint = if (motionActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(14.dp),
             )
             Text(
                 text = statusText,

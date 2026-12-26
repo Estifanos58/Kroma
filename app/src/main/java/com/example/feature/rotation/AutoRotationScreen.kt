@@ -238,8 +238,8 @@ fun AutoRotationScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("auto_rotation_screen"),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 36.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
             // Top App Bar
             item(key = "auto_rotation_header", contentType = "header") {
@@ -247,7 +247,7 @@ fun AutoRotationScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(top = 8.dp),
+                        .padding(top = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -258,18 +258,12 @@ fun AutoRotationScreen(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
                         modifier = Modifier.testTag("auto_rotation_back_button"),
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Auto-Rotation",
-                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                        Text(
-                            text = "Independent timers & previews for Home and Lock",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(
+                        text = "Auto-Rotation",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
 
@@ -407,7 +401,7 @@ fun AutoRotationScreen(
                                 tint = MaterialTheme.colorScheme.error,
                             )
                             Text(
-                                text = "The playlist previously assigned to $activeSlotLabel was deleted. Save to link \"${currentPlaylist?.title ?: playlistTitle}\".",
+                                text = "$activeSlotLabel playlist deleted. Save to link \"${currentPlaylist?.title ?: playlistTitle}\".",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
@@ -419,20 +413,14 @@ fun AutoRotationScreen(
             // Card 1: Simplified Schedule & Timing for Selected Screen
             item(key = "auto_rotation_schedule_card", contentType = "schedule_card") {
                 KromaGlassCard {
-                    Text(
-                        text = "$activeSlotLabel Schedule",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
                     RotationSwitchRow(
-                        title = "Enable $activeSlotLabel rotation",
-                        subtitle = "Runs independently using inexact WorkManager scheduling",
+                        title = activeSlotLabel,
                         checked = enabled,
                         testTag = "auto_rotation_enable_switch",
                         onChange = { enabled = it },
                     )
 
-                    Text("Interval (approximate)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text("Interval", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         RotationInterval.entries.forEach { iv ->
                             FilterChip(
@@ -449,23 +437,12 @@ fun AutoRotationScreen(
                         }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.Schedule,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text("Active Time Window", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                    }
+                    Text("Window", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     Text(
                         text = when {
-                            isAllDay -> "Runs all day (00:00 – 24:00)."
+                            isAllDay -> "All day (00:00 – 24:00)"
                             isOvernightWindow -> "Overnight window: ${formatHour(windowStart)} → ${formatHour(windowEnd)} next morning."
-                            else -> "Active window: ${formatHour(windowStart)} – ${formatHour(windowEnd)}."
+                            else -> "${formatHour(windowStart)} – ${formatHour(windowEnd)}"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -473,10 +450,9 @@ fun AutoRotationScreen(
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
                             Triple(0, 24, "All day"),
-                            Triple(6, 22, "Day (6–22)"),
-                            Triple(20, 7, "Night (20–7)"),
-                            Triple(22, 7, "Overnight (22–7)"),
-                            Triple(8, 18, "Work (8–18)"),
+                            Triple(6, 22, "Day"),
+                            Triple(22, 7, "Night (22–7)"),
+                            Triple(8, 18, "Work"),
                         ).forEach { (start, end, label) ->
                             FilterChip(
                                 selected = windowStart == start && windowEnd == end,
@@ -525,19 +501,19 @@ fun AutoRotationScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "$activeSlotShort Source (${visiblePlaylists.size.coerceAtLeast(1)})",
+                                text = "Playlist",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
                             Text(
-                                text = "${localItems.size} offline · $amoledCount AMOLED",
+                                text = "${localItems.size} local · $amoledCount AMOLED",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Row {
                             IconButton(onClick = { showRenameDialog = true }) {
-                                Icon(Icons.Rounded.Edit, contentDescription = "Rename active playlist")
+                                Icon(Icons.Rounded.Edit, contentDescription = "Rename active playlist", modifier = Modifier.size(18.dp))
                             }
                             if (visiblePlaylists.size > 1 && currentPlaylist != null) {
                                 IconButton(
@@ -548,14 +524,14 @@ fun AutoRotationScreen(
                                         selectedPlaylistId = nextId
                                     },
                                 ) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete active playlist", tint = MaterialTheme.colorScheme.error)
+                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete active playlist", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                                 }
                             }
                             IconButton(
                                 onClick = { showCreatePlaylistDialog = true },
                                 modifier = Modifier.testTag("auto_rotation_create_playlist_button"),
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = "Create new playlist", tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Rounded.Add, contentDescription = "Create new playlist", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                             }
                         }
                     }
@@ -583,14 +559,14 @@ fun AutoRotationScreen(
                         FilterChip(
                             selected = !shuffle,
                             onClick = { shuffle = false },
-                            label = { Text("Sequential order") },
+                            label = { Text("Sequential") },
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.testTag("auto_rotation_mode_sequential"),
                         )
                         FilterChip(
                             selected = shuffle,
                             onClick = { shuffle = true },
-                            label = { Text("Shuffle (avoid repeats)") },
+                            label = { Text("Shuffle") },
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.testTag("auto_rotation_mode_shuffle"),
                         )
@@ -598,8 +574,8 @@ fun AutoRotationScreen(
 
                     if (collections.isNotEmpty()) {
                         Text(
-                            text = "Use a Collection",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = "Collections",
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                         )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -634,16 +610,15 @@ fun AutoRotationScreen(
                                 .height(48.dp)
                                 .testTag("auto_rotation_download_collection_button"),
                         ) {
-                            Text("Download $pendingCollectionDownloadCount online-only image(s) for rotation")
+                            Text("Download $pendingCollectionDownloadCount for offline")
                         }
                     }
 
                     if (orderedIds.isNotEmpty()) {
                         Surface(
                             onClick = { showQueueItems = !showQueueItems },
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
-                            border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.08f)),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.50f),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
@@ -657,7 +632,7 @@ fun AutoRotationScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "Queue Order & Exclusions (${orderedIds.count { it !in excludedIds }} active)",
+                                    text = "Queue (${orderedIds.count { it !in excludedIds }})",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
@@ -669,61 +644,62 @@ fun AutoRotationScreen(
                         }
 
                         AnimatedVisibility(visible = showQueueItems) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                orderedIds.take(30).forEachIndexed { idx, itemId ->
+                            Column {
+                                val displayedQueue = orderedIds.take(30)
+                                displayedQueue.forEachIndexed { idx, itemId ->
                                     val wp = itemsById[itemId] ?: return@forEachIndexed
                                     val included = itemId !in excludedIds
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = if (included) 0.92f else 0.45f),
-                                        border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.08f)),
-                                        modifier = Modifier.fillMaxWidth(),
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Checkbox(
-                                                checked = included,
-                                                onCheckedChange = { checked ->
-                                                    excludedIds = if (checked) excludedIds - itemId else excludedIds + itemId
-                                                },
-                                            )
-                                            val thumbModel = com.example.ui.components.rememberResolvedArtworkModel(
-                                                localFilePath = wp.localFilePath,
-                                                fallbackUri = wp.thumbnailUri,
-                                            )
-                                            KromaArtworkImage(
-                                                model = thumbModel,
-                                                contentDescription = wp.title,
-                                                contentScale = ContentScale.Crop,
-                                                targetSizePx = 160,
-                                                modifier = Modifier
-                                                    .size(42.dp)
-                                                    .clip(RoundedCornerShape(8.dp)),
-                                            )
-                                            Spacer(Modifier.width(10.dp))
-                                            Column(Modifier.weight(1f)) {
-                                                Text(wp.title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Checkbox(
+                                            checked = included,
+                                            onCheckedChange = { checked ->
+                                                excludedIds = if (checked) excludedIds - itemId else excludedIds + itemId
+                                            },
+                                        )
+                                        val thumbModel = com.example.ui.components.rememberResolvedArtworkModel(
+                                            localFilePath = wp.localFilePath,
+                                            fallbackUri = wp.thumbnailUri,
+                                        )
+                                        KromaArtworkImage(
+                                            model = thumbModel,
+                                            contentDescription = wp.title,
+                                            contentScale = ContentScale.Crop,
+                                            targetSizePx = 160,
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .clip(RoundedCornerShape(8.dp)),
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(wp.title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (RotationLogic.isAmoledCandidate(wp)) {
                                                 Text(
-                                                    if (RotationLogic.isAmoledCandidate(wp)) "AMOLED match" else wp.providerId,
+                                                    "AMOLED",
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = if (RotationLogic.isAmoledCandidate(wp)) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    color = MaterialTheme.colorScheme.primary,
                                                 )
                                             }
-                                            IconButton(
-                                                onClick = { moveItem(idx, -1) },
-                                                enabled = idx > 0,
-                                            ) {
-                                                Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move up", modifier = Modifier.size(18.dp))
-                                            }
-                                            IconButton(
-                                                onClick = { moveItem(idx, 1) },
-                                                enabled = idx < orderedIds.lastIndex,
-                                            ) {
-                                                Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move down", modifier = Modifier.size(18.dp))
-                                            }
                                         }
+                                        IconButton(
+                                            onClick = { moveItem(idx, -1) },
+                                            enabled = idx > 0,
+                                        ) {
+                                            Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move up", modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(
+                                            onClick = { moveItem(idx, 1) },
+                                            enabled = idx < orderedIds.lastIndex,
+                                        ) {
+                                            Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move down", modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                    if (idx < displayedQueue.lastIndex) {
+                                        androidx.compose.material3.HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
                                     }
                                 }
                             }
@@ -731,9 +707,9 @@ fun AutoRotationScreen(
                     } else {
                         Text(
                             text = if (isCollectionPlaylist && pendingCollectionDownloadCount > 0) {
-                                "All $pendingCollectionDownloadCount image(s) in this collection are online-only. Tap \"Download\" above so Kroma can rotate them offline."
+                                "$pendingCollectionDownloadCount online only. Download above for rotation."
                             } else {
-                                "No downloaded or imported images yet. Download wallpapers or turn on \"Auto-download AMOLED if pool empty\" below."
+                                "No offline wallpapers yet."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -746,41 +722,37 @@ fun AutoRotationScreen(
             item(key = "auto_rotation_filters_card", contentType = "filters_card") {
                 KromaGlassCard {
                     Text(
-                        text = "Filters & Conditions",
+                        text = "Conditions",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
                     RotationSwitchRow(
-                        title = "AMOLED / Dark wallpapers only",
-                        subtitle = "Filters rotation pool to true-black and low-luminance art",
+                        title = "AMOLED only",
                         checked = amoledOnly,
                         testTag = "auto_rotation_amoled_switch",
                         onChange = onSetAmoledOnly,
                     )
                     RotationSwitchRow(
-                        title = "Auto-download AMOLED if pool empty",
-                        subtitle = "Fetches rights-checked open-media dark wallpapers",
+                        title = "Auto-fetch AMOLED",
+                        subtitle = "When pool is empty",
                         checked = autoFetchAmoled,
                         testTag = "auto_rotation_autofetch_switch",
                         onChange = onSetAutoFetchAmoled,
                     )
                     RotationSwitchRow(
-                        title = "Wi-Fi only downloads",
-                        subtitle = "Prevents background cellular data usage",
+                        title = "Wi-Fi only",
                         checked = wifiOnly,
                         testTag = "auto_rotation_wifi_switch",
                         onChange = { wifiOnly = it },
                     )
                     RotationSwitchRow(
-                        title = "Battery-saving constraint",
-                        subtitle = "Defers rotation when battery is low",
+                        title = "Battery saver",
                         checked = batterySaving,
                         testTag = "auto_rotation_battery_switch",
                         onChange = { batterySaving = it },
                     )
                     RotationSwitchRow(
                         title = "Charging only",
-                        subtitle = "Rotate only while plugged into power",
                         checked = chargingOnly,
                         testTag = "auto_rotation_charging_switch",
                         onChange = { chargingOnly = it },
@@ -791,34 +763,31 @@ fun AutoRotationScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text("Avoid recent repeats", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "Skip the last $avoidRecentCount applied wallpaper(s)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        Text(
+                            text = "Avoid last $avoidRecentCount",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
                                 onClick = { avoidRecentCount = (avoidRecentCount - 1).coerceAtLeast(1) },
                                 enabled = avoidRecentCount > 1,
                                 modifier = Modifier.testTag("avoid_recent_dec"),
                             ) {
-                                Icon(Icons.Rounded.Remove, contentDescription = "Decrease avoid recent count")
+                                Icon(Icons.Rounded.Remove, contentDescription = "Decrease avoid recent count", modifier = Modifier.size(18.dp))
                             }
                             Text(
                                 text = "$avoidRecentCount",
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 6.dp).testTag("avoid_recent_value"),
+                                modifier = Modifier.padding(horizontal = 4.dp).testTag("avoid_recent_value"),
                             )
                             IconButton(
                                 onClick = { avoidRecentCount = (avoidRecentCount + 1).coerceAtMost(20) },
                                 enabled = avoidRecentCount < 20,
                                 modifier = Modifier.testTag("avoid_recent_inc"),
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = "Increase avoid recent count")
+                                Icon(Icons.Rounded.Add, contentDescription = "Increase avoid recent count", modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -929,7 +898,7 @@ fun AutoRotationScreen(
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(50.dp)
                         .testTag("auto_rotation_save_button"),
                 ) {
                     Text("Save $activeSlotShort Schedule")

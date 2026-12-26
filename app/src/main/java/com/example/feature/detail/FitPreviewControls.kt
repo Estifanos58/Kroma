@@ -62,16 +62,6 @@ import com.example.domain.policy.OriginalBorderMode
 import com.example.domain.policy.WallpaperCropMath
 import kotlin.math.roundToInt
 
-private val BorderColorSwatches: List<Pair<Long, String>> = listOf(
-    0xFF101520L to "Obsidian",
-    0xFF1E293BL to "Slate",
-    0xFF2D1B36L to "Plum",
-    0xFF142A24L to "Forest",
-    0xFF3A2419L to "Umber",
-    0xFF2E2E32L to "Graphite",
-    0xFFE8EDF5L to "Mist",
-)
-
 @Composable
 internal fun FitPreviewBottomDock(
     fitMode: FitMode,
@@ -172,57 +162,18 @@ internal fun FitPreviewBottomDock(
                         Box(modifier = Modifier.weight(1f)) {
                             when (fitMode) {
                                 FitMode.FIT -> {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        OriginalBorderMode.entries.forEach { mode ->
-                                            val active = borderMode == mode
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(48.dp)
-                                                    .clip(RoundedCornerShape(999.dp))
-                                                    .clickable(
-                                                        enabled = !isApplying,
-                                                        role = Role.RadioButton,
-                                                    ) { onSelectBorderMode(mode) }
-                                                    .testTag("fit_border_${mode.name}"),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(999.dp))
-                                                        .background(
-                                                            if (active) {
-                                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-                                                            } else {
-                                                                Color.Transparent
-                                                            },
-                                                        )
-                                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Text(
-                                                        text = mode.label,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                                        color = if (active) {
-                                                            MaterialTheme.colorScheme.primary
-                                                        } else {
-                                                            Color.White.copy(alpha = 0.56f)
-                                                        },
-                                                        maxLines = 1,
-                                                        softWrap = false,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
+                                    Text(
+                                        text = "Whole photo · black bars if ratio differs",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.50f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(start = 6.dp),
+                                    )
                                 }
                                 FitMode.FILL -> {
                                     Text(
-                                        text = "Pinch or drag to reframe",
+                                        text = "Minimal crop · drag to shift",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White.copy(alpha = 0.50f),
                                         maxLines = 1,
@@ -308,55 +259,6 @@ internal fun FitPreviewBottomDock(
                                 tint = Color.White.copy(alpha = 0.72f),
                                 modifier = Modifier.size(19.dp),
                             )
-                        }
-                    }
-
-                    // Color swatch dots appear only when Fit + Color border is active
-                    AnimatedVisibility(
-                        visible = fitMode == FitMode.FIT && borderMode == OriginalBorderMode.COLOR,
-                        enter = fadeIn() + expandVertically(),
-                        exit = fadeOut() + shrinkVertically(),
-                    ) {
-                        val swatches = buildList {
-                            if (suggestedDominantHex != null) {
-                                add((suggestedDominantHex or 0xFF000000L) to "Match image")
-                            }
-                            addAll(BorderColorSwatches)
-                        }.distinctBy { it.first }
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 2.dp),
-                        ) {
-                            items(swatches, key = { it.first }, contentType = { "border_swatch" }) { (hex, label) ->
-                                val selected = (borderColorHex or 0xFF000000L) == hex
-                                Box(
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .clickable(enabled = !isApplying) { onSelectBorderColor(hex) }
-                                        .semantics { contentDescription = "Border color $label" }
-                                        .testTag("fit_border_swatch_${hex.toString(16)}"),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(if (selected) 24.dp else 22.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(hex))
-                                            .border(
-                                                width = if (selected) 2.dp else 0.75.dp,
-                                                color = if (selected) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    Color.White.copy(alpha = 0.28f)
-                                                },
-                                                shape = CircleShape,
-                                            ),
-                                    )
-                                }
-                            }
                         }
                     }
 

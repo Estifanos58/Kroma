@@ -112,7 +112,7 @@ fun WallpaperFitPreviewScreen(
     isDownloadingOriginal: Boolean = false,
     downloadError: String? = null,
     onRetryDownload: (() -> Unit)? = null,
-    initialBorderMode: OriginalBorderMode = OriginalBorderMode.BLUR,
+    initialBorderMode: OriginalBorderMode = OriginalBorderMode.BLACK,
     initialBorderColorHex: Long = WallpaperCropMath.DEFAULT_BORDER_COLOR_HEX,
     onBorderChanged: ((OriginalBorderMode, Long) -> Unit)? = null,
 ) {
@@ -121,8 +121,8 @@ fun WallpaperFitPreviewScreen(
 
     var targetName by rememberSaveable(wallpaper.id) { mutableStateOf(WallpaperTarget.BOTH.name) }
     var showOverlay by rememberSaveable(wallpaper.id) { mutableStateOf(true) }
-    var fitModeName by rememberSaveable(wallpaper.id) { mutableStateOf(FitMode.FIT.name) }
-    var cropPresetName by rememberSaveable(wallpaper.id) { mutableStateOf(CropPreset.ORIGINAL.name) }
+    var fitModeName by rememberSaveable(wallpaper.id) { mutableStateOf(FitMode.FILL.name) }
+    var cropPresetName by rememberSaveable(wallpaper.id) { mutableStateOf(CropPreset.EXACT_PHONE.name) }
     var borderModeName by rememberSaveable(wallpaper.id) { mutableStateOf(initialBorderMode.name) }
     var borderColorHex by rememberSaveable(wallpaper.id) { mutableLongStateOf(initialBorderColorHex or 0xFF000000L) }
     var controlsVisible by rememberSaveable(wallpaper.id) { mutableStateOf(true) }
@@ -137,9 +137,9 @@ fun WallpaperFitPreviewScreen(
     var pairedLockHomeMode by rememberSaveable(wallpaper.id) { mutableStateOf(false) }
 
     val target = runCatching { WallpaperTarget.valueOf(targetName) }.getOrDefault(WallpaperTarget.BOTH)
-    val fitMode = runCatching { FitMode.valueOf(fitModeName) }.getOrDefault(FitMode.FIT)
-    val cropPreset = runCatching { CropPreset.valueOf(cropPresetName) }.getOrDefault(CropPreset.ORIGINAL)
-    val borderMode = runCatching { OriginalBorderMode.valueOf(borderModeName) }.getOrDefault(initialBorderMode)
+    val fitMode = runCatching { FitMode.valueOf(fitModeName) }.getOrDefault(FitMode.FILL)
+    val cropPreset = runCatching { CropPreset.valueOf(cropPresetName) }.getOrDefault(CropPreset.EXACT_PHONE)
+    val borderMode = runCatching { OriginalBorderMode.valueOf(borderModeName) }.getOrDefault(OriginalBorderMode.BLACK)
 
     val localFile = remember(wallpaper.localFilePath) {
         wallpaper.localFilePath?.takeIf { File(it).exists() }?.let { File(it) }
@@ -172,39 +172,23 @@ fun WallpaperFitPreviewScreen(
     val effectivePreviewDim = if (pairedLockHomeMode && !isLockOverlayPreview) 0.34f else dimAmount
     val effectivePreviewBlur = if (pairedLockHomeMode && !isLockOverlayPreview) 0.38f else blurAmount
 
-    // API 24-30 software blur bitmap for readability preview or Fit blur border
-    val needsLegacyBlurBitmap = Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
-        (effectivePreviewBlur > 0.005f || (fitMode == FitMode.FIT && borderMode == OriginalBorderMode.BLUR))
+    // API 24-30 software blur bitmap for readability preview
+    val needsLegacyBlurBitmap = Build.VERSION.SDK_INT < Build.VERSION_CODES.S && effectivePreviewBlur > 0.005f
     var legacyBlurPreview by remember(localFile?.absolutePath) { mutableStateOf<Bitmap?>(null) }
-    var legacyBorderBlurBitmap by remember(localFile?.absolutePath) { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(localFile?.absolutePath, effectivePreviewBlur, needsLegacyBlurBitmap, borderMode) {
+    LaunchedEffect(localFile?.absolutePath, effectivePreviewBlur, needsLegacyBlurBitmap) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return@LaunchedEffect
         val file = localFile
-        if (file == null) {
+        if (file == null || effectivePreviewBlur <= 0.005f) {
             legacyBlurPreview = null
-            legacyBorderBlurBitmap = null
             return@LaunchedEffect
         }
-        if (effectivePreviewBlur > 0.005f) {
-            legacyBlurPreview = withContext(Dispatchers.IO) {
-                val base = WallpaperApplyManager.decodeBoundedBitmapWithExif(file, maxDimension = 720)
-                    ?: return@withContext null
-                val blurred = WallpaperApplyManager.applySoftBlur(base, effectivePreviewBlur)
-                if (blurred !== base) base.recycle()
-                blurred
-            }
-        } else {
-            legacyBlurPreview = null
-        }
-        if (fitMode == FitMode.FIT && borderMode == OriginalBorderMode.BLUR && legacyBorderBlurBitmap == null) {
-            legacyBorderBlurBitmap = withContext(Dispatchers.IO) {
-                val base = WallpaperApplyManager.decodeBoundedBitmapWithExif(file, maxDimension = 256)
-                    ?: return@withContext null
-                val blurred = WallpaperApplyManager.applySoftBlur(base, blurAmount = 0.85f)
-                if (blurred !== base) base.recycle()
-                blurred
-            }
+        legacyBlurPreview = withContext(Dispatchers.IO) {
+            val base = WallpaperApplyManager.decodeBoundedBitmapWithExif(file, maxDimension = 720)
+                ?: return@withContext null
+            val blurred = WallpaperApplyManager.applySoftBlur(base, effectivePreviewBlur)
+            if (blurred !== base) base.recycle()
+            blurred
         }
     }
 
@@ -493,46 +477,8 @@ fun WallpaperFitPreviewScreen(
                             }
 
                             if (isFitOriginalMode) {
-                                // Border layer matching WallpaperImageProcessor.renderOriginalOnCanvas identically
-                                when (borderMode) {
-                                    OriginalBorderMode.BLACK -> {
-                                        Box(modifier = Modifier.fillMaxSize().background(Color.Black))
-                                    }
-                                    OriginalBorderMode.COLOR -> {
-                                        Box(modifier = Modifier.fillMaxSize().background(Color(borderColorHex or 0xFF000000L)))
-                                    }
-                                    OriginalBorderMode.BLUR -> {
-                                        val borderBlurBmp = legacyBorderBlurBitmap
-                                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && borderBlurBmp != null) {
-                                            Image(
-                                                bitmap = borderBlurBmp.asImageBitmap(),
-                                                contentDescription = null,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize(),
-                                            )
-                                        } else {
-                                            AsyncImage(
-                                                model = fullImageRequest,
-                                                contentDescription = null,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .then(
-                                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                                            Modifier.blur(26.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
-                                                        } else {
-                                                            Modifier
-                                                        },
-                                                    ),
-                                            )
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(Color.Black.copy(alpha = WallpaperCropMath.ORIGINAL_BLUR_SCRIM_ALPHA)),
-                                        )
-                                    }
-                                }
+                                // Pure black canvas matching WallpaperImageProcessor.renderOriginalOnCanvas (no added blur or color filler)
+                                Box(modifier = Modifier.fillMaxSize().background(Color.Black))
 
                                 // Complete uncropped image centered using shared FitPlacement dimensions
                                 val fitWDp = with(density) { fitPlacement.width.toDp() }
@@ -768,8 +714,8 @@ fun WallpaperFitPreviewScreen(
                     onDimChange = { dimAmount = it },
                     onBlurChange = { blurAmount = it },
                     onReset = {
-                        fitModeName = FitMode.FIT.name
-                        cropPresetName = CropPreset.ORIGINAL.name
+                        fitModeName = FitMode.FILL.name
+                        cropPresetName = CropPreset.EXACT_PHONE.name
                         zoom = 1f
                         normPanX = 0f
                         normPanY = 0f

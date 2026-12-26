@@ -69,16 +69,11 @@ fun SmartRotationTriggersCard(
                 modifier = Modifier.size(18.dp),
             )
             Text(
-                text = "Smart Triggers & Pre-Fetch",
+                text = "Triggers",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary,
             )
         }
-        Text(
-            text = triggerMode.subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             RotationTriggerMode.entries.forEach { mode ->
                 FilterChip(
@@ -95,8 +90,8 @@ fun SmartRotationTriggersCard(
             }
         }
         RotationSwitchRow(
-            title = "Pre-fetch on Wi-Fi & charging",
-            subtitle = "Caches upcoming online-only items overnight for zero-lag offline rotation",
+            title = "Pre-fetch ahead",
+            subtitle = "Wi-Fi & charging",
             checked = prefetchWifiCharging,
             testTag = "rotation_prefetch_switch",
             onChange = onSetPrefetchWifiCharging,
@@ -132,7 +127,7 @@ fun RotationHistoryUndoCard(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = "Recent History",
+                    text = "History",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -142,55 +137,53 @@ fun RotationHistoryUndoCard(
                 enabled = canUndo,
                 shape = RoundedCornerShape(999.dp),
                 border = BorderStroke(
-                    0.75.dp,
-                    if (canUndo) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.14f),
+                    0.6.dp,
+                    if (canUndo) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.12f),
                 ),
                 modifier = Modifier
                     .height(48.dp)
                     .testTag("rotation_undo_button"),
             ) {
                 Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(4.dp))
                 Text("Undo $activeSlotLabel", style = MaterialTheme.typography.labelMedium)
             }
         }
 
         if (history.isEmpty()) {
             Text(
-                text = "Applied wallpapers will appear here so you can roll back with one tap.",
+                text = "No history yet.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                history.take(5).forEach { entry ->
+            val recent = history.take(5)
+            Column {
+                recent.forEachIndexed { idx, entry ->
                     val title = wallpapersById[entry.mediaId]?.title ?: entry.mediaId
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
-                        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.08f)),
-                        modifier = Modifier.fillMaxWidth(),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(
-                                    text = title,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${entry.target.name} · ${fmt.format(Date(entry.timestamp))}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 10.dp),
+                        )
+                        Text(
+                            text = "${entry.target.name.lowercase().replaceFirstChar { it.uppercase() }} · ${fmt.format(Date(entry.timestamp))}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (idx < recent.lastIndex) {
+                        androidx.compose.material3.HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
                     }
                 }
             }
@@ -238,18 +231,18 @@ fun BatteryHealthCard(
                 modifier = Modifier.size(18.dp),
             )
             Text(
-                text = "Background Reliability (${health.oemDisplayName})",
+                text = "Battery · ${health.oemDisplayName}",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )
         }
         Text(
             text = health.recommendation,
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (health.steps.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 health.steps.forEachIndexed { idx, step ->
                     Text(
                         text = "${idx + 1}. $step",
@@ -260,40 +253,38 @@ fun BatteryHealthCard(
             }
         }
         if (!health.isIgnoringBatteryOptimizations || health.isAggressiveOem) {
-            OutlinedButton(
-                onClick = {
-                    RotationTriggerEvaluator.launchBatterySettings(context)
-                },
-                shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("battery_health_settings_button"),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Rounded.BatterySaver, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (RotationTriggerEvaluator.isTranssionOem(health.manufacturer, health.brand)) {
-                        "Open Auto-start / Battery Settings"
-                    } else {
-                        "Open Battery Optimization Settings"
-                    },
-                )
-            }
-            if (!health.isIgnoringBatteryOptimizations || RotationTriggerEvaluator.isTranssionOem(health.manufacturer, health.brand)) {
                 OutlinedButton(
-                    onClick = {
-                        RotationTriggerEvaluator.launchBatterySettings(context, preferAppDetails = true)
-                    },
+                    onClick = { RotationTriggerEvaluator.launchBatterySettings(context) },
                     shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .weight(1f)
                         .height(48.dp)
-                        .testTag("battery_health_app_info_button"),
+                        .testTag("battery_health_settings_button"),
                 ) {
-                    Text("Open Kroma App Info")
+                    Icon(Icons.Rounded.BatterySaver, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (RotationTriggerEvaluator.isTranssionOem(health.manufacturer, health.brand)) "Auto-start" else "Battery",
+                        maxLines = 1,
+                    )
+                }
+                if (!health.isIgnoringBatteryOptimizations || RotationTriggerEvaluator.isTranssionOem(health.manufacturer, health.brand)) {
+                    OutlinedButton(
+                        onClick = { RotationTriggerEvaluator.launchBatterySettings(context, preferAppDetails = true) },
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("battery_health_app_info_button"),
+                    ) {
+                        Text("App Info", maxLines = 1)
+                    }
                 }
             }
         }
@@ -320,18 +311,13 @@ fun LiveWallpaperRotationCard(
     }
     KromaGlassCard(modifier = modifier.testTag("live_wallpaper_rotation_card")) {
         Text(
-            text = "Live Wallpaper Rotation (Reliable Mode)",
+            text = "Live Wallpaper Mode",
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.primary,
         )
-        Text(
-            text = "Rotates directly when your home screen becomes visible—more reliable than background jobs on Tecno, Infinix, itel, and aggressive battery savers.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         RotationSwitchRow(
-            title = "Rotate inside Kroma Live Wallpaper",
-            subtitle = "Uses your Home playlist (or all offline images) with smooth crossfade",
+            title = "Rotate on screen wake",
+            subtitle = "Bypasses strict battery savers",
             checked = enabled,
             testTag = "live_rotation_enable_switch",
             onChange = { onSetEnabledAndInterval(it, intervalMinutes) },
@@ -369,13 +355,13 @@ fun LiveWallpaperRotationCard(
                 }
             },
             shape = RoundedCornerShape(999.dp),
-            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.50f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
                 .testTag("live_rotation_picker_button"),
         ) {
-            Text("Set Kroma Live Wallpaper")
+            Text("Set Live Wallpaper")
         }
     }
 }

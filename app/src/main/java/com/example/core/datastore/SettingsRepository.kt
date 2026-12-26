@@ -103,7 +103,7 @@ class SettingsRepository(private val context: Context) {
             communityUploadsKillSwitch = prefs[Keys.KILL_SWITCH] ?: false,
             originalBorderMode = prefs[Keys.ORIGINAL_BORDER_MODE]?.let {
                 runCatching { com.example.domain.policy.OriginalBorderMode.valueOf(it) }.getOrNull()
-            } ?: com.example.domain.policy.OriginalBorderMode.BLUR,
+            } ?: com.example.domain.policy.OriginalBorderMode.BLACK,
             originalBorderColorHex = prefs[Keys.ORIGINAL_BORDER_COLOR_HEX]
                 ?: com.example.domain.policy.WallpaperCropMath.DEFAULT_BORDER_COLOR_HEX,
         )

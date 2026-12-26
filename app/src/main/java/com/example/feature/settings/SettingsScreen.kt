@@ -132,31 +132,22 @@ fun SettingsScreen(
     KromaAmbientBackdrop(modifier = modifier, enabled = showAmbientBackdrop) {
         LazyColumn(
             modifier = Modifier.fillMaxSize().testTag("settings_list"),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 108.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "settings_header", contentType = "header") {
-                Column(
-                    modifier = Modifier.statusBarsPadding().padding(horizontal = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Text(
-                        text = "Settings",
-                        style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Text(
-                        text = "Appearance, storage, motion & privacy",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    text = "Settings",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.statusBarsPadding().padding(horizontal = 4.dp, vertical = 4.dp),
+                )
             }
 
             // Appearance
             item(key = "settings_appearance", contentType = "card") {
-                SettingsCard("Appearance & Layout", Icons.Rounded.Palette) {
-                    Text("Theme", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                SettingsCard("Appearance", Icons.Rounded.Palette) {
+                    Text("Theme", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ThemeMode.entries.forEach { mode ->
                             SettingsPillChip(
@@ -167,8 +158,8 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    SettingsSwitch("Material You dynamic color", "Uses wallpaper palette on Android 12+", settings.dynamicColor, onSetDynamicColor)
-                    Text("Gallery grid density", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    SettingsSwitch("Dynamic color", "Android 12+", settings.dynamicColor, onSetDynamicColor)
+                    Text("Grid", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         GridDensity.entries.forEach { d ->
                             SettingsPillChip(
@@ -192,67 +183,62 @@ fun SettingsScreen(
                         if (next != null) {
                             "${slotSchedule.interval.label} · ${RotationLogic.formatRemainingDuration(next)} (${fmt.format(Date(next))})"
                         } else {
-                            "Active · ${slotSchedule.interval.label}"
+                            slotSchedule.interval.label
                         }
                     }
                 }
                 SettingsCard("Auto-Rotation", Icons.Rounded.AutoMode) {
                     StatusRow("Home Screen", summaryFor(schedule))
                     StatusRow("Lock Screen", summaryFor(lockSchedule))
-                    Text(
-                        text = "Manage independent Home & Lock schedules, AMOLED filters, playlists, and active windows in Auto-Rotation.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Button(
-                        onClick = onOpenAutoChanger,
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("open_auto_changer_button"),
-                    ) {
-                        Text("Configure Auto-Rotation")
-                    }
+                    Spacer(Modifier.height(2.dp))
                     val tileContext = LocalContext.current
                     val tileLabel = stringResource(R.string.qs_tile_rotate_label)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        OutlinedButton(
-                            onClick = {
-                                val sbm = tileContext.getSystemService(StatusBarManager::class.java)
-                                val component = ComponentName(tileContext, KromaRotateTileService::class.java)
-                                val icon = Icon.createWithResource(tileContext, R.drawable.ic_qs_rotate)
-                                sbm?.requestAddTileService(
-                                    component,
-                                    tileLabel,
-                                    icon,
-                                    tileContext.mainExecutor,
-                                ) { resultCode ->
-                                    val msg = when (resultCode) {
-                                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Added Rotate Wallpaper tile to Quick Settings."
-                                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "Rotate Wallpaper tile is already in Quick Settings."
-                                        else -> "Tile request dismissed."
-                                    }
-                                    Toast.makeText(tileContext, msg, Toast.LENGTH_SHORT).show()
-                                }
-                            },
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = onOpenAutoChanger,
                             shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)),
-                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("add_qs_tile_button"),
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("open_auto_changer_button"),
                         ) {
-                            Text("Add Quick Settings Tile")
+                            Text("Manage", maxLines = 1)
                         }
-                    } else {
-                        Text(
-                            text = "Tip: Pull down Quick Settings and tap Edit to add \"Rotate Wallpaper\".",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            OutlinedButton(
+                                onClick = {
+                                    val sbm = tileContext.getSystemService(StatusBarManager::class.java)
+                                    val component = ComponentName(tileContext, KromaRotateTileService::class.java)
+                                    val icon = Icon.createWithResource(tileContext, R.drawable.ic_qs_rotate)
+                                    sbm?.requestAddTileService(
+                                        component,
+                                        tileLabel,
+                                        icon,
+                                        tileContext.mainExecutor,
+                                    ) { resultCode ->
+                                        val msg = when (resultCode) {
+                                            StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Added Rotate Wallpaper tile."
+                                            StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "Tile already added."
+                                            else -> "Tile request dismissed."
+                                        }
+                                        Toast.makeText(tileContext, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("add_qs_tile_button"),
+                            ) {
+                                Text("Add QS Tile", maxLines = 1)
+                            }
+                        }
                     }
                 }
             }
 
             // Media & Storage
             item(key = "settings_media_storage", contentType = "card") {
-                SettingsCard("Media, Downloads & Storage", Icons.Rounded.Storage) {
-                    Text("Default download quality", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                SettingsCard("Storage", Icons.Rounded.Storage) {
+                    Text("Quality", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         DownloadQuality.entries.forEach { q ->
                             SettingsPillChip(
@@ -262,7 +248,7 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    Text("Preferred wallpaper target", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text("Target", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         WallpaperTarget.entries.forEach { t ->
                             SettingsPillChip(
@@ -272,16 +258,17 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    SettingsSwitch("Wi-Fi only downloads", "Protects mobile data on large files and videos", settings.wifiOnlyDownloads, onSetWifiOnly)
-                    Text("Managed imports & downloads: ${formatBytes(managedStorageBytes)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("Disposable thumbnail cache: ${formatBytes(cacheBytes)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SettingsSwitch("Wi-Fi only", null, settings.wifiOnlyDownloads, onSetWifiOnly)
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+                    StatusRow("Saved media", formatBytes(managedStorageBytes))
+                    StatusRow("Cache", formatBytes(cacheBytes))
                     OutlinedButton(
                         onClick = onClearCache,
                         shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
+                        border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.14f)),
                         modifier = Modifier.fillMaxWidth().height(48.dp).testTag("clear_cache_button"),
                     ) {
-                        Text("Clear Disposable Cache Only")
+                        Text("Clear cache")
                     }
                 }
             }
@@ -291,15 +278,15 @@ fun SettingsScreen(
                 val sensorType = rememberParallaxSensorType()
                 SettingsCard("Live & Parallax Motion", Icons.Rounded.MotionPhotosOn) {
                     SettingsSwitch(
-                        title = "Enable parallax depth",
-                        subtitle = "Gyroscope-driven tilt & scroll effect on still live wallpapers",
+                        title = "Parallax depth",
+                        subtitle = null,
                         checked = settings.parallaxEnabled,
                         onChange = { onSetParallax(it, settings.parallaxIntensity, settings.parallaxBatterySaver) },
                         testTag = "parallax_enable_switch",
                     )
                     SettingsSwitch(
-                        title = "Battery-saving mode",
-                        subtitle = "Pauses gyroscope sensor tracking when active",
+                        title = "Battery saver",
+                        subtitle = null,
                         checked = settings.parallaxBatterySaver,
                         onChange = { onSetParallax(settings.parallaxEnabled, settings.parallaxIntensity, it) },
                         testTag = "parallax_battery_saver_switch",
@@ -314,8 +301,8 @@ fun SettingsScreen(
                         },
                     )
                     SettingsSwitch(
-                        title = "Double-tap live wallpaper to rotate",
-                        subtitle = "Crossfades to the next local wallpaper on your Home screen",
+                        title = "Double-tap to rotate",
+                        subtitle = null,
                         checked = settings.liveDoubleTapRotate,
                         onChange = onSetLiveDoubleTapRotate,
                         testTag = "live_double_tap_rotate_switch",
@@ -325,11 +312,11 @@ fun SettingsScreen(
 
             // Notifications & Quiet Hours
             item(key = "settings_notifications", contentType = "card") {
-                SettingsCard("Notifications & Quiet Hours", Icons.Rounded.Notifications) {
-                    SettingsSwitch("Download alerts", "Complete & failure updates", settings.notificationsDownloads, onSetNotificationDownloads)
+                SettingsCard("Notifications", Icons.Rounded.Notifications) {
+                    SettingsSwitch("Downloads", null, settings.notificationsDownloads, onSetNotificationDownloads)
                     SettingsSwitch(
-                        title = "Daily wallpaper reminder",
-                        subtitle = "Optional discovery prompt (off by default)",
+                        title = "Daily reminder",
+                        subtitle = null,
                         checked = settings.notificationsDaily,
                         onChange = { enabled ->
                             if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -341,7 +328,7 @@ fun SettingsScreen(
                     )
                     SettingsSwitch(
                         title = "Quiet hours (${settings.quietHoursStart}:00 – ${settings.quietHoursEnd}:00)",
-                        subtitle = "Suppresses non-urgent alerts overnight",
+                        subtitle = null,
                         checked = settings.quietHoursEnabled,
                         onChange = {
                             onSetQuietHours(it, settings.quietHoursStart, settings.quietHoursEnd)
@@ -353,18 +340,18 @@ fun SettingsScreen(
             // Provider API Keys (device-local Keystore encryption)
             item(key = "settings_provider_keys", contentType = "card") {
                 SettingsCard(
-                    title = "Provider API Keys",
+                    title = "API Keys",
                     icon = Icons.Rounded.Key,
                     modifier = Modifier.testTag("settings_provider_api_keys_card"),
                 ) {
                     Text(
-                        text = "Optional keys are encrypted locally on this device using Android Keystore. When a key is missing, that integration stays disabled.",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "Optional · stored locally via Android Keystore.",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     ProviderApiKeyEditorBlock(
                         title = "Smithsonian Open Access",
-                        helperText = "Optional free api.data.gov key for Smithsonian CC0 open collection search.",
+                        helperText = "api.data.gov key",
                         isConfigured = providerKeysStatus.smithsonianConfigured,
                         keyHint = providerKeysStatus.smithsonianHint,
                         inputTag = "smithsonian_api_key_input",
@@ -375,10 +362,10 @@ fun SettingsScreen(
                         onSave = { onSaveProviderApiKey(KeyedProviderType.SMITHSONIAN, it) },
                         onRemove = { onRemoveProviderApiKey(KeyedProviderType.SMITHSONIAN) },
                     )
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
                     ProviderApiKeyEditorBlock(
                         title = "Europeana",
-                        helperText = "Optional free Europeana wskey for European cultural heritage open media.",
+                        helperText = "Europeana wskey",
                         isConfigured = providerKeysStatus.europeanaConfigured,
                         keyHint = providerKeysStatus.europeanaHint,
                         inputTag = "europeana_api_key_input",
@@ -394,41 +381,33 @@ fun SettingsScreen(
 
             // Sources & Community status
             item(key = "settings_sources", contentType = "card") {
-                SettingsCard("Open-Media Sources & Backend", Icons.Rounded.CloudQueue) {
-                    StatusRow("Openverse (Images)", "Live · Keyless")
-                    StatusRow("Wikimedia Commons (Images/Video)", "Live · Keyless")
-                    StatusRow("NASA Images & Video Library", "Live · Keyless")
-                    StatusRow(
-                        "Smithsonian Open Access",
-                        if (providerKeysStatus.smithsonianConfigured) "Configured (device-local)" else "Disabled · Key missing",
-                    )
-                    StatusRow(
-                        "Europeana API",
-                        if (providerKeysStatus.europeanaConfigured) "Configured (device-local)" else "Disabled · Key missing",
-                    )
-                    StatusRow("Community Backend", if (communityConfigured) "Configured" else "Optional (disabled)")
+                SettingsCard("Sources", Icons.Rounded.CloudQueue) {
+                    StatusRow("Openverse · Wikimedia · NASA", "Live")
+                    StatusRow("Community", if (communityConfigured) "Configured" else "Off")
                     OutlinedButton(
                         onClick = onOpenCommunity,
                         shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
+                        border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.14f)),
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                     ) {
-                        Text("Open Community & Moderation")
+                        Text("Community & Moderation")
                     }
                 }
             }
 
             // Privacy, Legal & About
             item(key = "settings_about", contentType = "card") {
-                SettingsCard("Privacy, Terms & About Kroma", Icons.Rounded.Shield) {
-                    Text("Kroma v1.0.0 · Free & local-first · No ads or tracking SDKs.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("AI wallpaper generation is deferred to a future release.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
-                    Spacer(Modifier.height(4.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { activeLegalDialog = "privacy" }) { Text("Privacy Policy") }
-                        TextButton(onClick = { activeLegalDialog = "terms" }) { Text("Terms & Upload Policy") }
-                        TextButton(onClick = { activeLegalDialog = "licenses" }) { Text("Open Source & Media Rights") }
-                        TextButton(onClick = { activeLegalDialog = "takedown" }) { Text("Copyright / Takedown") }
+                SettingsCard("About", Icons.Rounded.Shield) {
+                    Text(
+                        "Kroma v1.0.0 · Local-first · No ads or tracking.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { activeLegalDialog = "privacy" }) { Text("Privacy") }
+                        TextButton(onClick = { activeLegalDialog = "terms" }) { Text("Terms") }
+                        TextButton(onClick = { activeLegalDialog = "licenses" }) { Text("Licenses") }
+                        TextButton(onClick = { activeLegalDialog = "takedown" }) { Text("Takedown") }
                     }
                 }
             }
@@ -461,15 +440,15 @@ private fun SettingsCard(
     KromaGlassCard(modifier = modifier) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(19.dp),
+                modifier = Modifier.size(18.dp),
             )
-            Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+            Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
         }
         content()
     }
@@ -492,24 +471,30 @@ private fun ProviderApiKeyEditorBlock(
     var draftKey by remember(title, isConfigured, keyHint) { mutableStateOf("") }
     var showPlaintext by remember { mutableStateOf(false) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f).padding(end = 8.dp),
-            )
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = helperText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = if (isConfigured) {
                     MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                 } else {
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                 },
                 modifier = Modifier.semantics(mergeDescendants = true) {}.testTag(statusTag),
             ) {
@@ -526,17 +511,11 @@ private fun ProviderApiKeyEditorBlock(
                 )
             }
         }
-        Text(
-            text = helperText,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         OutlinedTextField(
             value = draftKey,
             onValueChange = { draftKey = it },
             singleLine = true,
-            label = { Text(if (isConfigured) "Update API key" else "Enter API key") },
-            placeholder = { Text(if (isConfigured) "Paste new key to replace stored key" else "Paste API key") },
+            label = { Text("API key") },
             visualTransformation = if (showPlaintext) VisualTransformation.None else PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(
                 autoCorrectEnabled = false,
@@ -573,7 +552,7 @@ private fun ProviderApiKeyEditorBlock(
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier.weight(1f).height(48.dp).testTag(saveTag),
             ) {
-                Text(if (isConfigured) "Update Key" else "Save Key")
+                Text(if (isConfigured) "Update" else "Save")
             }
             OutlinedButton(
                 onClick = {
@@ -583,7 +562,7 @@ private fun ProviderApiKeyEditorBlock(
                 },
                 enabled = isConfigured,
                 shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
+                border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.14f)),
                 modifier = Modifier.height(48.dp).testTag(removeTag),
             ) {
                 Text("Remove")
@@ -611,8 +590,8 @@ private fun SettingsPillChip(
         border = FilterChipDefaults.filterChipBorder(
             enabled = true,
             selected = selected,
-            borderColor = Color.White.copy(alpha = 0.12f),
-            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+            borderColor = Color.White.copy(alpha = 0.10f),
+            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
         ),
         modifier = modifier,
     )
@@ -621,7 +600,7 @@ private fun SettingsPillChip(
 @Composable
 private fun SettingsSwitch(
     title: String,
-    subtitle: String,
+    subtitle: String?,
     checked: Boolean,
     onChange: (Boolean) -> Unit,
     testTag: String? = null,
@@ -638,7 +617,9 @@ private fun SettingsSwitch(
     ) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, style = MaterialTheme.typography.bodyMedium)
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (!subtitle.isNullOrBlank()) {
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         Switch(checked = checked, onCheckedChange = onChange)
     }
@@ -647,7 +628,7 @@ private fun SettingsSwitch(
 @Composable
 private fun StatusRow(label: String, status: String) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, style = MaterialTheme.typography.bodySmall)
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
     }
 }

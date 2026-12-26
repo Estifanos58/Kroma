@@ -347,7 +347,7 @@ data class AppSettings(
     val videoMaxDurationSec: Int = 60,
     val videoMaxSizeMb: Int = 100,
     val imageMaxSizeMb: Int = 20,
-    val originalBorderMode: com.example.domain.policy.OriginalBorderMode = com.example.domain.policy.OriginalBorderMode.BLUR,
+    val originalBorderMode: com.example.domain.policy.OriginalBorderMode = com.example.domain.policy.OriginalBorderMode.BLACK,
     val originalBorderColorHex: Long = com.example.domain.policy.WallpaperCropMath.DEFAULT_BORDER_COLOR_HEX,
 )
 

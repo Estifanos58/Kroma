@@ -102,64 +102,7 @@ object WallpaperImageProcessor {
         val canvas = android.graphics.Canvas(out)
         val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG)
 
-        when (borderMode) {
-            com.example.domain.policy.OriginalBorderMode.BLACK -> {
-                out.eraseColor(android.graphics.Color.BLACK)
-            }
-            com.example.domain.policy.OriginalBorderMode.COLOR -> {
-                out.eraseColor((borderColorHex or 0xFF000000L).toInt())
-            }
-            com.example.domain.policy.OriginalBorderMode.BLUR -> {
-                // Build a compact cover-cropped background and blur it before scaling onto canvas
-                // so RAM stays low and the border blur looks smooth across any phone size.
-                val bgLongest = 256f
-                val bgScale = bgLongest / max(canvasWidth, canvasHeight).coerceAtLeast(1).toFloat()
-                val bgW = (canvasWidth * bgScale).toInt().coerceAtLeast(16)
-                val bgH = (canvasHeight * bgScale).toInt().coerceAtLeast(16)
-                val coverCrop = WallpaperCropMath.computeSourceCropRect(
-                    srcWidth = decoded.width,
-                    srcHeight = decoded.height,
-                    spec = WallpaperCropSpec(
-                        zoom = 1f,
-                        targetWidthPx = canvasWidth,
-                        targetHeightPx = canvasHeight,
-                        preserveOriginal = false,
-                    ),
-                )
-                val bgBase = Bitmap.createBitmap(bgW, bgH, Bitmap.Config.ARGB_8888)
-                val bgCanvas = android.graphics.Canvas(bgBase)
-                bgCanvas.drawBitmap(
-                    decoded,
-                    android.graphics.Rect(
-                        coverCrop.left,
-                        coverCrop.top,
-                        coverCrop.left + coverCrop.width,
-                        coverCrop.top + coverCrop.height,
-                    ),
-                    android.graphics.RectF(0f, 0f, bgW.toFloat(), bgH.toFloat()),
-                    paint,
-                )
-                val blurredBg = try {
-                    applySoftBlur(bgBase, blurAmount = 0.85f)
-                } catch (e: Throwable) {
-                    bgBase.recycle()
-                    throw e
-                }
-                if (blurredBg !== bgBase) bgBase.recycle()
-                try {
-                    canvas.drawBitmap(
-                        blurredBg,
-                        null,
-                        android.graphics.RectF(0f, 0f, canvasWidth.toFloat(), canvasHeight.toFloat()),
-                        paint,
-                    )
-                } finally {
-                    blurredBg.recycle()
-                }
-                val scrimAlpha = (WallpaperCropMath.ORIGINAL_BLUR_SCRIM_ALPHA * 255f).toInt().coerceIn(0, 255)
-                canvas.drawColor(android.graphics.Color.argb(scrimAlpha, 0, 0, 0))
-            }
-        }
+        out.eraseColor(android.graphics.Color.BLACK)
 
         val placement = WallpaperCropMath.computeFitPlacement(
             srcWidth = decoded.width.toFloat(),

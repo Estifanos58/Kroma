@@ -11,15 +11,13 @@ enum class FitMode(val label: String) {
 }
 
 enum class OriginalBorderMode(val label: String) {
-    BLUR("Blur"),
     BLACK("Black"),
-    COLOR("Color"),
 }
 
 /**
  * Useful aspect presets for framing a wallpaper on phone screens.
- * [ORIGINAL] renders the complete uncropped source image centered inside a screen-sized canvas
- * with [OriginalBorderMode] borders so the launcher never crops or zooms it.
+ * [ORIGINAL] renders the complete uncropped source image centered on a plain black canvas
+ * without adding any synthetic blur or color filler.
  * [EXACT_PHONE] matches the device's real display dimensions pixel-for-pixel.
  */
 enum class CropPreset(val label: String, val ratioWidthToHeight: Float?) {
@@ -86,7 +84,7 @@ data class WallpaperCropSpec(
     val dimAmount: Float = 0f,
     val blurAmount: Float = 0f,
     val preserveOriginal: Boolean = false,
-    val borderMode: OriginalBorderMode = OriginalBorderMode.BLUR,
+    val borderMode: OriginalBorderMode = OriginalBorderMode.BLACK,
     val borderColorHex: Long = WallpaperCropMath.DEFAULT_BORDER_COLOR_HEX,
 ) {
     fun clamped(): WallpaperCropSpec = copy(
@@ -133,8 +131,7 @@ data class PreviewTransform(
 
 object WallpaperCropMath {
 
-    const val DEFAULT_BORDER_COLOR_HEX = 0xFF101520L
-    const val ORIGINAL_BLUR_SCRIM_ALPHA = 0.18f
+    const val DEFAULT_BORDER_COLOR_HEX = 0xFF000000L
 
     const val MIN_HIGH_RES_CAP = 2560
     const val MAX_HIGH_RES_CAP = 4096

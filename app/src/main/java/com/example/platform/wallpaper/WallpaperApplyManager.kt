@@ -80,21 +80,20 @@ class WallpaperApplyManager(
         panX: Float = 0f,
         panY: Float = 0f,
         cropSpec: WallpaperCropSpec? = null,
-        borderMode: com.example.domain.policy.OriginalBorderMode = com.example.domain.policy.OriginalBorderMode.BLUR,
+        borderMode: com.example.domain.policy.OriginalBorderMode = com.example.domain.policy.OriginalBorderMode.BLACK,
         borderColorHex: Long = WallpaperCropMath.DEFAULT_BORDER_COLOR_HEX,
     ): ApplyWallpaperResult = withContext(Dispatchers.IO) {
         if (!file.exists()) {
             return@withContext ApplyWallpaperResult.Error("Local file not found. Download or import it first.")
         }
         val (screenW, screenH) = getRealScreenSizePx()
-        val defaultPreserveOriginal = cropSpec == null && cropZoom <= 1.005f && panX == 0f && panY == 0f
         val effectiveSpec = (cropSpec ?: WallpaperCropSpec(
             zoom = cropZoom,
             normPanX = panX,
             normPanY = panY,
             targetWidthPx = screenW,
             targetHeightPx = screenH,
-            preserveOriginal = defaultPreserveOriginal,
+            preserveOriginal = false,
             borderMode = borderMode,
             borderColorHex = borderColorHex,
         )).clamped()
@@ -172,7 +171,7 @@ class WallpaperApplyManager(
             normPanY = 0f,
             targetWidthPx = screenW,
             targetHeightPx = screenH,
-            preserveOriginal = true,
+            preserveOriginal = false,
         )).copy(dimAmount = 0f, blurAmount = 0f).clamped()
 
         val windowMaxDim = maxOf(screenW, screenH).coerceAtLeast(1080)
