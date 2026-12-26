@@ -347,6 +347,8 @@ data class AppSettings(
     val videoMaxDurationSec: Int = 60,
     val videoMaxSizeMb: Int = 100,
     val imageMaxSizeMb: Int = 20,
+    val originalBorderMode: com.example.domain.policy.OriginalBorderMode = com.example.domain.policy.OriginalBorderMode.BLUR,
+    val originalBorderColorHex: Long = com.example.domain.policy.WallpaperCropMath.DEFAULT_BORDER_COLOR_HEX,
 )
 
 @Immutable
@@ -362,6 +364,9 @@ data class LiveWallpaperConfig(
     val batterySaver: Boolean = true,
     val doubleTapToRotate: Boolean = true,
     val title: String = "",
+    val autoRotateEnabled: Boolean = false,
+    val autoRotateIntervalMinutes: Long = 60L,
+    val lastAutoRotatedAtMs: Long = 0L,
 )
 
 enum class LiveWallpaperMode {

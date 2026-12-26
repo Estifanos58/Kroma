@@ -40,7 +40,7 @@ class RotationWorkerTest {
     fun `buildPeriodicRequest configures daily and hourly WorkManager intervals and constraints`() {
         val dailySchedule = sampleSchedule(interval = RotationInterval.DAILY, batterySavingOnly = true, chargingOnly = false)
         val dailyReq = RotationScheduler.buildPeriodicRequest(dailySchedule)
-        assertEquals(86_400_000L, dailyReq.workSpec.intervalDuration)
+        assertEquals(3_600_000L, dailyReq.workSpec.intervalDuration)
         assertEquals(NetworkType.NOT_REQUIRED, dailyReq.workSpec.constraints.requiredNetworkType)
         assertTrue(dailyReq.workSpec.constraints.requiresBatteryNotLow())
         assertFalse(dailyReq.workSpec.constraints.requiresCharging())
@@ -165,13 +165,15 @@ class RotationWorkerTest {
     }
 
     @Test
-    fun `executor skips outside active schedule window and clamps nextApproximateRunAt`() = runTest {
+    fun `executor skips outside active schedule window without advancing nextApproximateRunAt`() = runTest {
+        val originalNextRun = noonMs
         var savedSchedule: RotationSchedule? = sampleSchedule(
             interval = RotationInterval.ONE_HOUR,
             windowStartHour = 8,
             windowEndHour = 20,
-        )
+        ).copy(nextApproximateRunAt = originalNextRun)
         var applyCalled = false
+        var saveCalled = false
         val nightMs = Calendar.getInstance(utc).apply {
             set(2026, Calendar.DECEMBER, 21, 22, 0, 0)
             set(Calendar.MILLISECOND, 0)
@@ -180,7 +182,10 @@ class RotationWorkerTest {
         val executor = RotationExecutor(
             RotationDependencies(
                 loadSchedule = { savedSchedule },
-                saveSchedule = { savedSchedule = it },
+                saveSchedule = {
+                    saveCalled = true
+                    savedSchedule = it
+                },
                 loadSettings = { AppSettings() },
                 loadPlaylist = { null },
                 loadLocalImages = { listOf(sampleWallpaper("a1", "AMOLED", categoryIds = listOf("dark_amoled"), path = "/tmp/a1.jpg")) },
@@ -201,12 +206,149 @@ class RotationWorkerTest {
 
         val outcome = executor.execute()
         assertFalse(applyCalled)
+        assertFalse(saveCalled)
         assertTrue(outcome is RotationExecutionOutcome.Skipped)
-        val expectedMorning = Calendar.getInstance(utc).apply {
-            set(2026, Calendar.DECEMBER, 22, 8, 0, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-        assertEquals(expectedMorning, savedSchedule?.nextApproximateRunAt)
+        assertEquals(originalNextRun, savedSchedule?.nextApproximateRunAt)
+    }
+
+    @Test
+    fun `executor skips when not due yet or trigger unsatisfied without advancing nextApproximateRunAt`() = runTest {
+        val futureNextRun = noonMs + 3 * 3_600_000L
+        var savedSchedule: RotationSchedule? = sampleSchedule(interval = RotationInterval.DAILY)
+            .copy(nextApproximateRunAt = futureNextRun)
+        var saveCalled = false
+        var applyCalled = false
+
+        val notDueExecutor = RotationExecutor(
+            RotationDependencies(
+                loadSchedule = { savedSchedule },
+                saveSchedule = {
+                    saveCalled = true
+                    savedSchedule = it
+                },
+                loadSettings = { AppSettings() },
+                loadPlaylist = { null },
+                loadLocalImages = { listOf(sampleWallpaper("a1", "AMOLED", categoryIds = listOf("dark_amoled"), path = "/tmp/a1.jpg")) },
+                fileExists = { true },
+                isNetworkAllowed = { false },
+                fetchAndDownloadAmoled = { null },
+                applyWallpaper = { _, target ->
+                    applyCalled = true
+                    ApplyWallpaperResult.Success("ok", target)
+                },
+                recordAppliedHistory = { _, _, _ -> },
+                notifyApplied = { _, _ -> },
+                refreshWidget = { _, _ -> },
+                nowMs = { noonMs },
+                timeZone = utc,
+            ),
+        )
+        val notDueOutcome = notDueExecutor.execute()
+        assertTrue(notDueOutcome is RotationExecutionOutcome.Skipped)
+        assertFalse(applyCalled)
+        assertFalse(saveCalled)
+        assertEquals(futureNextRun, savedSchedule?.nextApproximateRunAt)
+
+        // Trigger unsatisfied (DARK_MODE_ONLY when light mode is active)
+        val dueSchedule = savedSchedule!!.copy(nextApproximateRunAt = noonMs - 60_000L)
+        savedSchedule = dueSchedule
+        val triggerExecutor = RotationExecutor(
+            RotationDependencies(
+                loadSchedule = { savedSchedule },
+                saveSchedule = {
+                    saveCalled = true
+                    savedSchedule = it
+                },
+                loadSettings = { AppSettings(rotationTriggerMode = com.example.domain.model.RotationTriggerMode.DARK_MODE_ONLY) },
+                loadPlaylist = { null },
+                loadLocalImages = { listOf(sampleWallpaper("a1", "AMOLED", categoryIds = listOf("dark_amoled"), path = "/tmp/a1.jpg")) },
+                fileExists = { true },
+                isNetworkAllowed = { false },
+                fetchAndDownloadAmoled = { null },
+                applyWallpaper = { _, target ->
+                    applyCalled = true
+                    ApplyWallpaperResult.Success("ok", target)
+                },
+                recordAppliedHistory = { _, _, _ -> },
+                notifyApplied = { _, _ -> },
+                refreshWidget = { _, _ -> },
+                nowMs = { noonMs },
+                timeZone = utc,
+                isSystemDarkMode = { false },
+            ),
+        )
+        val triggerOutcome = triggerExecutor.execute()
+        assertTrue(triggerOutcome is RotationExecutionOutcome.Skipped)
+        assertFalse(applyCalled)
+        assertFalse(saveCalled)
+        assertEquals(noonMs - 60_000L, savedSchedule.nextApproximateRunAt)
+    }
+
+    @Test
+    fun `amoledOnly expands single-image pool via auto-fetch and skips rather than repeating single image`() = runTest {
+        val existingAmoled = sampleWallpaper("amoled_1", "Obsidian", categoryIds = listOf("dark_amoled"), path = "/tmp/a1.jpg")
+        val brightWp = sampleWallpaper("bright_1", "Meadow", dominantColor = "#FFFFFF", path = "/tmp/b1.jpg")
+        val fetchedAmoled = sampleWallpaper("amoled_2", "Midnight Star", categoryIds = listOf("dark_amoled"), path = "/tmp/a2.jpg")
+        var fetchCalled = false
+        var excludedPassed: Set<String> = emptySet()
+
+        var savedSchedule: RotationSchedule? = sampleSchedule(interval = RotationInterval.DAILY)
+            .copy(lastAppliedId = "amoled_1", recentAppliedIds = listOf("amoled_1"))
+
+        val expandExecutor = RotationExecutor(
+            RotationDependencies(
+                loadSchedule = { savedSchedule },
+                saveSchedule = { savedSchedule = it },
+                loadSettings = { AppSettings(rotationAmoledOnly = true, rotationAutoFetchAmoled = true, wifiOnlyDownloads = false) },
+                loadPlaylist = { null },
+                loadLocalImages = { listOf(existingAmoled, brightWp) },
+                fileExists = { true },
+                isNetworkAllowed = { true },
+                fetchAndDownloadAmoled = { excluded ->
+                    fetchCalled = true
+                    excludedPassed = excluded
+                    fetchedAmoled
+                },
+                applyWallpaper = { _, target -> ApplyWallpaperResult.Success("ok", target) },
+                recordAppliedHistory = { _, _, _ -> },
+                notifyApplied = { _, _ -> },
+                refreshWidget = { _, _ -> },
+                nowMs = { noonMs },
+                timeZone = utc,
+            ),
+        )
+        val expanded = expandExecutor.execute()
+        assertTrue(fetchCalled)
+        assertTrue(excludedPassed.contains("amoled_1"))
+        assertTrue(expanded is RotationExecutionOutcome.Applied)
+        assertEquals("amoled_2", (expanded as RotationExecutionOutcome.Applied).wallpaperId)
+
+        // When offline/auto-fetch disabled and only 1 AMOLED image already applied, do NOT repeat it
+        var applyCalled = false
+        val singleRepeatExecutor = RotationExecutor(
+            RotationDependencies(
+                loadSchedule = { sampleSchedule(interval = RotationInterval.DAILY).copy(lastAppliedId = "amoled_1") },
+                saveSchedule = {},
+                loadSettings = { AppSettings(rotationAmoledOnly = true, rotationAutoFetchAmoled = false) },
+                loadPlaylist = { null },
+                loadLocalImages = { listOf(existingAmoled, brightWp) },
+                fileExists = { true },
+                isNetworkAllowed = { false },
+                fetchAndDownloadAmoled = { null },
+                applyWallpaper = { _, target ->
+                    applyCalled = true
+                    ApplyWallpaperResult.Success("ok", target)
+                },
+                recordAppliedHistory = { _, _, _ -> },
+                notifyApplied = { _, _ -> },
+                refreshWidget = { _, _ -> },
+                nowMs = { noonMs },
+                timeZone = utc,
+            ),
+        )
+        val skipped = singleRepeatExecutor.execute()
+        assertFalse(applyCalled)
+        assertTrue(skipped is RotationExecutionOutcome.Skipped)
     }
 
     @Test
@@ -447,6 +589,7 @@ class RotationWorkerTest {
         )
         val appliedTargets = mutableListOf<Pair<String, WallpaperTarget>>()
         val historyCalls = mutableListOf<Pair<String, WallpaperTarget>>()
+        var currentMs = noonMs
         val executor = RotationExecutor(
             RotationDependencies(
                 loadSchedule = { savedSchedule },
@@ -464,7 +607,7 @@ class RotationWorkerTest {
                 recordAppliedHistory = { id, target, _ -> historyCalls += id to target },
                 notifyApplied = { _, _ -> },
                 refreshWidget = { _, _ -> },
-                nowMs = { noonMs },
+                nowMs = { currentMs },
                 timeZone = utc,
             ),
         )
@@ -475,11 +618,13 @@ class RotationWorkerTest {
         assertEquals("a", savedSchedule!!.lastHomeAppliedId)
         assertEquals("b", savedSchedule!!.lastLockAppliedId)
 
+        currentMs = r1.nextRunAt
         val r2 = executor.execute() as RotationExecutionOutcome.Applied
         assertEquals("c", r2.wallpaperId)
         assertEquals("d", r2.secondaryWallpaperId)
         assertTrue(setOf(r1.wallpaperId, r1.secondaryWallpaperId).intersect(setOf(r2.wallpaperId, r2.secondaryWallpaperId)).isEmpty())
 
+        currentMs = r2.nextRunAt
         val r3 = executor.execute() as RotationExecutionOutcome.Applied
         assertEquals("a", r3.wallpaperId)
         assertEquals("b", r3.secondaryWallpaperId)
@@ -515,6 +660,7 @@ class RotationWorkerTest {
             createdAt = 1L,
         )
         val images = listOf("a", "b", "c", "d").map { sampleWallpaper(it, it.uppercase(), path = "/tmp/$it.jpg") }
+        var currentMs = noonMs
         val executor = RotationExecutor(
             RotationDependencies(
                 loadSchedule = { savedSchedule },
@@ -529,7 +675,7 @@ class RotationWorkerTest {
                 recordAppliedHistory = { _, _, _ -> },
                 notifyApplied = { _, _ -> },
                 refreshWidget = { _, _ -> },
-                nowMs = { noonMs },
+                nowMs = { currentMs },
                 timeZone = utc,
             ),
         )
@@ -541,6 +687,7 @@ class RotationWorkerTest {
             assertEquals(2, curPair.size)
             assertTrue("Expected disjoint consecutive pairs, prev=$prevPair cur=$curPair", prevPair.intersect(curPair).isEmpty())
             prevPair = curPair
+            currentMs = res.nextRunAt
         }
     }
 
@@ -570,7 +717,7 @@ class RotationWorkerTest {
         val req15 = RotationScheduler.buildPeriodicRequest(sampleSchedule(interval = RotationInterval.FIFTEEN_MINUTES))
         assertEquals(15 * 60_000L, req15.workSpec.intervalDuration)
         val req3h = RotationScheduler.buildPeriodicRequest(sampleSchedule(interval = RotationInterval.THREE_HOURS))
-        assertEquals(180 * 60_000L, req3h.workSpec.intervalDuration)
+        assertEquals(60 * 60_000L, req3h.workSpec.intervalDuration)
 
         assertTrue(com.example.domain.policy.RotationLogic.isWithinScheduleWindow(23, 22, 7))
         assertTrue(com.example.domain.policy.RotationLogic.isWithinScheduleWindow(2, 22, 7))
@@ -626,7 +773,7 @@ class RotationWorkerTest {
         assertEquals(45 * 60_000L, homeReq.workSpec.initialDelay)
         assertEquals(175 * 60_000L, lockReq.workSpec.initialDelay)
         assertEquals(60 * 60_000L, homeReq.workSpec.intervalDuration)
-        assertEquals(180 * 60_000L, lockReq.workSpec.intervalDuration)
+        assertEquals(60 * 60_000L, lockReq.workSpec.intervalDuration)
         assertEquals(RotationScheduler.UNIQUE_WORK_HOME, RotationScheduler.uniqueWorkNameForSlot(RotationScheduler.SLOT_HOME))
         assertEquals(RotationScheduler.UNIQUE_WORK_LOCK, RotationScheduler.uniqueWorkNameForSlot(RotationScheduler.SLOT_LOCK))
     }
@@ -680,7 +827,7 @@ class RotationWorkerTest {
                 recordAppliedHistory = { _, _, _ -> },
                 notifyApplied = { _, _ -> },
                 refreshWidget = { _, _ -> },
-                nowMs = { noonMs },
+                nowMs = { lockOutcome.nextRunAt },
                 timeZone = utc,
                 avoidOtherScreenId = { "a" },
             ),

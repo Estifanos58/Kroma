@@ -183,8 +183,8 @@ internal fun EditorialHeroCarousel(
     ) {
         HorizontalPager(
             state = pagerState,
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            pageSpacing = 12.dp,
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            pageSpacing = 10.dp,
             beyondViewportPageCount = 1,
             modifier = Modifier
                 .fillMaxWidth()
@@ -203,10 +203,10 @@ internal fun EditorialHeroCarousel(
                     val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
                         .absoluteValue
                         .coerceIn(0f, 1f)
-                    val scale = lerp(1f, 0.94f, pageOffset)
+                    val scale = lerp(1f, 0.95f, pageOffset)
                     scaleX = scale
                     scaleY = scale
-                    alpha = lerp(1f, 0.78f, pageOffset)
+                    alpha = lerp(1f, 0.80f, pageOffset)
                 },
             )
         }
@@ -256,36 +256,36 @@ private fun HeroCarouselSlide(
     onPreviewAndSet: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = remember { RoundedCornerShape(28.dp) }
+    val shape = remember { RoundedCornerShape(22.dp) }
     val primaryColor = MaterialTheme.colorScheme.primary
     val borderBrush = remember(primaryColor, isPrimaryDaily) {
         Brush.verticalGradient(
             listOf(
-                primaryColor.copy(alpha = if (isPrimaryDaily) 0.50f else 0.24f),
-                Color.White.copy(alpha = 0.12f),
+                primaryColor.copy(alpha = if (isPrimaryDaily) 0.42f else 0.20f),
+                Color.White.copy(alpha = 0.08f),
             ),
         )
     }
     val heroScrimBrush = remember {
         Brush.verticalGradient(
             colors = listOf(
-                Color.Black.copy(alpha = 0.22f),
+                Color.Black.copy(alpha = 0.14f),
                 Color.Transparent,
-                Color.Black.copy(alpha = 0.52f),
-                Color.Black.copy(alpha = 0.94f),
+                Color.Black.copy(alpha = 0.42f),
+                Color.Black.copy(alpha = 0.88f),
             ),
         )
     }
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(328.dp)
+            .height(276.dp)
             .clip(shape)
             .clickable(onClick = onClick)
             .testTag(if (isPrimaryDaily) "daily_wallpaper_hero" else "hero_slide_${wallpaper.id}"),
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(0.9.dp, borderBrush),
+        border = BorderStroke(0.6.dp, borderBrush),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             KromaArtworkImage(
@@ -304,22 +304,21 @@ private fun HeroCarouselSlide(
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 SourcePill(badgeLabel, accent = isPrimaryDaily)
-                SourcePill(wallpaper.providerId.replaceFirstChar { it.uppercase() })
             }
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(start = 14.dp, end = 10.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
                     text = wallpaper.title,
-                    style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                     color = Color.White,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -331,41 +330,49 @@ private fun HeroCarouselSlide(
                 ) {
                     Text(
                         text = "${wallpaper.creator} · ${wallpaper.license.licenseName}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.80f),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.78f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
-                            .padding(end = 10.dp),
+                            .padding(end = 8.dp),
                     )
                     if (wallpaper.mediaType == MediaType.IMAGE) {
-                        Button(
-                            onClick = onPreviewAndSet,
-                            shape = RoundedCornerShape(999.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
+                        Box(
                             modifier = Modifier
                                 .height(48.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onPreviewAndSet)
                                 .testTag(
                                     if (isPrimaryDaily) "hero_preview_and_set_button"
                                     else "hero_preview_button_${wallpaper.providerId}",
                                 ),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CropFree,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Preview & Set",
-                                style = MaterialTheme.typography.labelLarge,
-                                softWrap = false,
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CropFree,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = "Preview",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -381,12 +388,12 @@ internal fun MoodShelfRow(
 ) {
     LazyRow(
         modifier = modifier.testTag("home_mood_shelf"),
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(kromaMoodShelves, key = { it.id }, contentType = { "mood_card" }) { mood ->
             val accent = Color(mood.accentColor)
-            val shape = remember { RoundedCornerShape(22.dp) }
+            val shape = remember { RoundedCornerShape(16.dp) }
             val gradientBrush = remember(mood.id) {
                 Brush.linearGradient(
                     colors = listOf(Color(mood.startColor), Color(mood.endColor)),
@@ -394,8 +401,8 @@ internal fun MoodShelfRow(
             }
             Surface(
                 modifier = Modifier
-                    .width(164.dp)
-                    .height(106.dp)
+                    .width(138.dp)
+                    .height(82.dp)
                     .clip(shape)
                     .clickable {
                         WallpaperCategories.findById(mood.categoryId)?.let(onMoodClick)
@@ -403,37 +410,29 @@ internal fun MoodShelfRow(
                     .testTag("mood_card_${mood.id}"),
                 shape = shape,
                 color = Color(mood.startColor),
-                border = BorderStroke(0.85.dp, accent.copy(alpha = 0.34f)),
+                border = BorderStroke(0.5.dp, accent.copy(alpha = 0.28f)),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(gradientBrush)
-                        .padding(14.dp),
+                        .padding(11.dp),
                 ) {
-                    Box(
+                    Icon(
+                        imageVector = mood.icon,
+                        contentDescription = null,
+                        tint = accent,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(accent.copy(alpha = 0.14f))
-                            .border(0.6.dp, accent.copy(alpha = 0.38f), CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = mood.icon,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
+                            .size(17.dp),
+                    )
                     Column(
                         modifier = Modifier.align(Alignment.BottomStart),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
                     ) {
                         Text(
                             text = mood.title,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = Color.White,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -441,7 +440,7 @@ internal fun MoodShelfRow(
                         Text(
                             text = mood.subtitle,
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.72f),
+                            color = Color.White.copy(alpha = 0.68f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -459,56 +458,43 @@ internal fun ColorPaletteShelfRow(
 ) {
     LazyRow(
         modifier = modifier.testTag("home_color_shelf"),
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(DominantColorBucket.entries, key = { it.key }, contentType = { "color_card" }) { bucket ->
             val swatch = Color(bucket.swatchHex)
-            val shape = remember { RoundedCornerShape(18.dp) }
-            val swatchBrush = remember(bucket.key) {
-                Brush.horizontalGradient(
-                    listOf(swatch.copy(alpha = 0.16f), Color.Transparent),
-                )
-            }
-            Surface(
+            val shape = remember { RoundedCornerShape(999.dp) }
+            Box(
                 modifier = Modifier
-                    .width(126.dp)
-                    .height(74.dp)
+                    .height(48.dp)
                     .clip(shape)
                     .clickable { onColorClick(bucket) }
                     .testTag("color_shelf_${bucket.key}"),
-                shape = shape,
-                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-                border = BorderStroke(0.8.dp, swatch.copy(alpha = if (bucket == DominantColorBucket.OBSIDIAN) 0.45f else 0.40f)),
+                contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(swatchBrush)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Surface(
+                    shape = shape,
+                    color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f),
+                    border = BorderStroke(0.5.dp, swatch.copy(alpha = 0.32f)),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(swatch)
-                            .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape),
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(swatch)
+                                .border(0.6.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                        )
                         Text(
                             text = bucket.label.substringBefore(" /"),
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "Palette",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
                         )
                     }
                 }

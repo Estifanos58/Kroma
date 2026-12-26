@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -39,6 +40,11 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     val settings: StateFlow<AppSettings> = loadedSettings
         .map { it ?: AppSettings() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, loadedSettings.value ?: AppSettings())
+
+    val liveAutoRotateState: StateFlow<Pair<Boolean, Long>> = container.settingsRepository.liveConfigFlow
+        .map { it.autoRotateEnabled to it.autoRotateIntervalMinutes }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false to 60L)
 
     val providerKeysStatus: StateFlow<ProviderApiKeysStatus> = container.providerApiKeyStore.statusFlow
 
@@ -86,6 +92,12 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun setLiveDoubleTapRotate(v: Boolean) {
         viewModelScope.launch { container.settingsRepository.setLiveDoubleTapRotate(v) }
+    }
+    fun setLiveAutoRotate(enabled: Boolean, intervalMinutes: Long) {
+        viewModelScope.launch { container.settingsRepository.setLiveAutoRotate(enabled, intervalMinutes) }
+    }
+    fun setOriginalBorder(mode: com.example.domain.policy.OriginalBorderMode, colorHex: Long) {
+        viewModelScope.launch { container.settingsRepository.setOriginalBorder(mode, colorHex) }
     }
 
 

@@ -35,18 +35,58 @@ import com.example.domain.model.LiveWallpaperConfig
 import com.example.domain.model.LiveWallpaperMode
 import com.example.domain.model.MediaType
 import com.example.platform.media.MediaInspectorAndImporter
+import com.example.platform.scheduling.RotationScheduler
 import com.example.platform.wallpaper.WallpaperApplyManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+/**
+ * Pure helper for live-wallpaper auto-rotation timing and pool selection.
+ */
+object LiveWallpaperRotationLogic {
+    const val MIN_INTERVAL_MINUTES = 15L
+
+    fun isRotationDue(
+        enabled: Boolean,
+        mode: LiveWallpaperMode,
+        intervalMinutes: Long,
+        lastRotatedAtMs: Long,
+        nowMs: Long,
+    ): Boolean {
+        if (!enabled || mode != LiveWallpaperMode.PARALLAX_IMAGE) return false
+        if (lastRotatedAtMs <= 0L) return true
+        val intervalMs = intervalMinutes.coerceAtLeast(MIN_INTERVAL_MINUTES) * 60_000L
+        return (nowMs - lastRotatedAtMs) >= intervalMs
+    }
+
+    fun remainingDelayMs(
+        intervalMinutes: Long,
+        lastRotatedAtMs: Long,
+        nowMs: Long,
+    ): Long {
+        val intervalMs = intervalMinutes.coerceAtLeast(MIN_INTERVAL_MINUTES) * 60_000L
+        if (lastRotatedAtMs <= 0L) return 0L
+        return (intervalMs - (nowMs - lastRotatedAtMs)).coerceAtLeast(1_000L)
+    }
+
+    fun selectNextPoolPath(pool: List<String>, currentPath: String): String? {
+        val distinct = pool.distinct().filter { it.isNotBlank() }
+        if (distinct.isEmpty()) return null
+        if (distinct.size == 1) return distinct.first()
+        val currentIdx = distinct.indexOf(currentPath)
+        return if (currentIdx == -1) distinct.first() else distinct[(currentIdx + 1) % distinct.size]
+    }
+}
 
 
 /**
@@ -77,6 +117,7 @@ class KromaLiveWallpaperService : WallpaperService() {
         private var loadJob: Job? = null
         private var posterJob: Job? = null
         private var rotateJob: Job? = null
+        private var autoRotateTimerJob: Job? = null
         private var posterBitmap: Bitmap? = null
         private var previousBitmap: Bitmap? = null
         private var crossfadeAlpha: Float = 1f
@@ -225,6 +266,7 @@ class KromaLiveWallpaperService : WallpaperService() {
             loadJob?.cancel()
             posterJob?.cancel()
             rotateJob?.cancel()
+            autoRotateTimerJob?.cancel()
             previousBitmap = null
             posterBitmap = null
             engineScope.cancel()
@@ -265,6 +307,7 @@ class KromaLiveWallpaperService : WallpaperService() {
                         }
                         registerParallaxSensorIfAllowed()
                         drawStaticOrParallaxFrame()
+                        checkAndScheduleLiveAutoRotation()
                     }
                 }
             }
@@ -366,25 +409,98 @@ class KromaLiveWallpaperService : WallpaperService() {
                 holder.lockCanvas()
             }
 
-        private fun cycleToNextWallpaperWithCrossfade() {
+        private fun checkAndScheduleLiveAutoRotation() {
+            autoRotateTimerJob?.cancel()
+            if (!visibleState || !surfaceReady || !config.autoRotateEnabled || config.mode != LiveWallpaperMode.PARALLAX_IMAGE) {
+                return
+            }
+            val now = System.currentTimeMillis()
+            val rotatedNow = if (LiveWallpaperRotationLogic.isRotationDue(
+                    enabled = config.autoRotateEnabled,
+                    mode = config.mode,
+                    intervalMinutes = config.autoRotateIntervalMinutes,
+                    lastRotatedAtMs = config.lastAutoRotatedAtMs,
+                    nowMs = now,
+                )
+            ) {
+                cycleToNextWallpaperWithCrossfade(updateAutoRotateTimestamp = true)
+                true
+            } else {
+                false
+            }
+            val baseLastRotated = when {
+                rotatedNow -> now
+                config.lastAutoRotatedAtMs > 0L -> config.lastAutoRotatedAtMs
+                else -> now
+            }
+            val delayMs = LiveWallpaperRotationLogic.remainingDelayMs(
+                intervalMinutes = config.autoRotateIntervalMinutes,
+                lastRotatedAtMs = baseLastRotated,
+                nowMs = now,
+            )
+            autoRotateTimerJob = engineScope.launch {
+                delay(delayMs.coerceAtLeast(15_000L))
+                if (visibleState && surfaceReady && config.autoRotateEnabled && config.mode == LiveWallpaperMode.PARALLAX_IMAGE) {
+                    cycleToNextWallpaperWithCrossfade(updateAutoRotateTimestamp = true)
+                    val nextDelayMs = LiveWallpaperRotationLogic.remainingDelayMs(
+                        intervalMinutes = config.autoRotateIntervalMinutes,
+                        lastRotatedAtMs = System.currentTimeMillis(),
+                        nowMs = System.currentTimeMillis(),
+                    )
+                    delay(nextDelayMs.coerceAtLeast(15_000L))
+                    if (visibleState && surfaceReady && config.autoRotateEnabled && config.mode == LiveWallpaperMode.PARALLAX_IMAGE) {
+                        checkAndScheduleLiveAutoRotation()
+                    }
+                }
+            }
+        }
+
+        private fun cycleToNextWallpaperWithCrossfade(updateAutoRotateTimestamp: Boolean = false) {
             if (rotateJob?.isActive == true) return
             rotateJob = engineScope.launch {
                 val nextPath = withContext(Dispatchers.IO) {
                     val db = KromaDatabase.getInstance(applicationContext)
-                    val downloaded = db.wallpaperDao().getDownloaded()
-                        .mapNotNull { it.localFilePath }
-                        .filter { File(it).exists() }
-                    val local = db.localMediaDao().getAll()
+                    val downloadedById = db.wallpaperDao().getDownloaded()
+                        .mapNotNull { entity -> entity.localFilePath?.takeIf { File(it).exists() }?.let { entity.id to it } }
+                        .toMap()
+                    val localById = db.localMediaDao().getAll()
                         .filter { it.mediaType == MediaType.IMAGE.name && !it.managedFilePath.isNullOrBlank() }
-                        .mapNotNull { it.managedFilePath }
-                        .filter { File(it).exists() }
-                    val pool = (downloaded + local).distinct()
-                    if (pool.isEmpty()) return@withContext null
-                    val currentIdx = pool.indexOf(config.mediaPath)
-                    if (currentIdx == -1) pool.first() else pool[(currentIdx + 1) % pool.size]
+                        .mapNotNull { entity -> entity.managedFilePath?.takeIf { File(it).exists() }?.let { entity.id to it } }
+                        .toMap()
+                    val allById = downloadedById + localById
+
+                    // Prefer active Home rotation playlist if it has 2+ valid local images
+                    val homeSchedule = db.playlistDao().getScheduleById(RotationScheduler.SLOT_HOME)
+                    val playlistPaths = homeSchedule?.playlistId?.let { plId ->
+                        db.playlistDao().getById(plId)?.let { pl ->
+                            val excluded = pl.excludedIdsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                            pl.itemIdsCsv.split(',')
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() && it !in excluded }
+                                .mapNotNull { allById[it] }
+                        }
+                    }.orEmpty()
+
+                    val pool = if (playlistPaths.distinct().size >= 2) {
+                        playlistPaths.distinct()
+                    } else {
+                        allById.values.distinct()
+                    }
+                    LiveWallpaperRotationLogic.selectNextPoolPath(pool, config.mediaPath)
                 } ?: return@launch
 
-                if (nextPath == config.mediaPath && posterBitmap != null) return@launch
+                val now = System.currentTimeMillis()
+                if (nextPath == config.mediaPath && posterBitmap != null) {
+                    if (updateAutoRotateTimestamp) {
+                        config = config.copy(lastAutoRotatedAtMs = now)
+                        launch(Dispatchers.IO) {
+                            runCatchingCancellable {
+                                settingsRepo.updateLiveAutoRotateMedia(nextPath, nextPath, now)
+                            }
+                        }
+                    }
+                    return@launch
+                }
                 val nextBitmap = withContext(Dispatchers.IO) {
                     WallpaperApplyManager.decodeBoundedBitmapWithExif(File(nextPath), maxDimension = 1920)
                 } ?: return@launch
@@ -392,9 +508,19 @@ class KromaLiveWallpaperService : WallpaperService() {
                 crossfadeAnimator?.cancel()
                 previousBitmap = posterBitmap
                 posterBitmap = nextBitmap
-                config = config.copy(mediaPath = nextPath, posterPath = nextPath)
+                config = config.copy(
+                    mediaPath = nextPath,
+                    posterPath = nextPath,
+                    lastAutoRotatedAtMs = if (updateAutoRotateTimestamp) now else config.lastAutoRotatedAtMs,
+                )
                 launch(Dispatchers.IO) {
-                    runCatchingCancellable { settingsRepo.saveLiveWallpaperConfig(config) }
+                    runCatchingCancellable {
+                        if (updateAutoRotateTimestamp) {
+                            settingsRepo.updateLiveAutoRotateMedia(nextPath, nextPath, now)
+                        } else {
+                            settingsRepo.saveLiveWallpaperConfig(config)
+                        }
+                    }
                 }
 
                 crossfadeAlpha = 0f
@@ -585,6 +711,8 @@ class KromaLiveWallpaperService : WallpaperService() {
         }
 
         private fun pauseAndReleaseResources() {
+            autoRotateTimerJob?.cancel()
+            autoRotateTimerJob = null
             unregisterPowerSaveReceiver()
             unregisterSensor()
             releasePlayer()

@@ -54,6 +54,8 @@ class SettingsRepository(private val context: Context) {
         val HIGH_CONTRAST_LABELS = booleanPreferencesKey("high_contrast_labels")
         val TERMS_VERSION = stringPreferencesKey("terms_accepted_version")
         val KILL_SWITCH = booleanPreferencesKey("community_kill_switch")
+        val ORIGINAL_BORDER_MODE = stringPreferencesKey("original_border_mode")
+        val ORIGINAL_BORDER_COLOR_HEX = longPreferencesKey("original_border_color_hex")
 
         // Live wallpaper config
         val LIVE_MODE = stringPreferencesKey("live_mode")
@@ -63,6 +65,9 @@ class SettingsRepository(private val context: Context) {
         val LIVE_TRIM_END = longPreferencesKey("live_trim_end_ms")
         val LIVE_MUTED = booleanPreferencesKey("live_muted")
         val LIVE_TITLE = stringPreferencesKey("live_title")
+        val LIVE_AUTO_ROTATE_ENABLED = booleanPreferencesKey("live_auto_rotate_enabled")
+        val LIVE_AUTO_ROTATE_INTERVAL_MIN = longPreferencesKey("live_auto_rotate_interval_min")
+        val LIVE_LAST_AUTO_ROTATED_AT = longPreferencesKey("live_last_auto_rotated_at")
     }
 
     val settingsFlow: Flow<AppSettings> = context.kromaDataStore.data.map { prefs ->
@@ -96,6 +101,11 @@ class SettingsRepository(private val context: Context) {
             highContrastLabels = prefs[Keys.HIGH_CONTRAST_LABELS] ?: false,
             termsAcceptedVersion = prefs[Keys.TERMS_VERSION] ?: "",
             communityUploadsKillSwitch = prefs[Keys.KILL_SWITCH] ?: false,
+            originalBorderMode = prefs[Keys.ORIGINAL_BORDER_MODE]?.let {
+                runCatching { com.example.domain.policy.OriginalBorderMode.valueOf(it) }.getOrNull()
+            } ?: com.example.domain.policy.OriginalBorderMode.BLUR,
+            originalBorderColorHex = prefs[Keys.ORIGINAL_BORDER_COLOR_HEX]
+                ?: com.example.domain.policy.WallpaperCropMath.DEFAULT_BORDER_COLOR_HEX,
         )
     }
 
@@ -113,6 +123,9 @@ class SettingsRepository(private val context: Context) {
             batterySaver = prefs[Keys.PARALLAX_BATTERY_SAVER] ?: true,
             doubleTapToRotate = prefs[Keys.LIVE_DOUBLE_TAP_ROTATE] ?: true,
             title = prefs[Keys.LIVE_TITLE].orEmpty(),
+            autoRotateEnabled = prefs[Keys.LIVE_AUTO_ROTATE_ENABLED] ?: false,
+            autoRotateIntervalMinutes = (prefs[Keys.LIVE_AUTO_ROTATE_INTERVAL_MIN] ?: 60L).coerceAtLeast(15L),
+            lastAutoRotatedAtMs = prefs[Keys.LIVE_LAST_AUTO_ROTATED_AT] ?: 0L,
         )
     }
 
@@ -150,6 +163,15 @@ class SettingsRepository(private val context: Context) {
     suspend fun setAutoplayVideoDetail(enabled: Boolean) = edit { it[Keys.AUTOPLAY_VIDEO_DETAIL] = enabled }
     suspend fun setHighContrastLabels(enabled: Boolean) = edit { it[Keys.HIGH_CONTRAST_LABELS] = enabled }
     suspend fun setTermsAcceptedVersion(version: String) = edit { it[Keys.TERMS_VERSION] = version }
+    suspend fun setOriginalBorder(
+        mode: com.example.domain.policy.OriginalBorderMode,
+        colorHex: Long? = null,
+    ) = edit {
+        it[Keys.ORIGINAL_BORDER_MODE] = mode.name
+        if (colorHex != null) {
+            it[Keys.ORIGINAL_BORDER_COLOR_HEX] = colorHex or 0xFF000000L
+        }
+    }
     suspend fun saveLiveWallpaperConfig(config: LiveWallpaperConfig) = edit {
         it[Keys.LIVE_MODE] = config.mode.name
         it[Keys.LIVE_MEDIA_PATH] = config.mediaPath
@@ -162,6 +184,22 @@ class SettingsRepository(private val context: Context) {
         it[Keys.PARALLAX_BATTERY_SAVER] = config.batterySaver
         it[Keys.LIVE_DOUBLE_TAP_ROTATE] = config.doubleTapToRotate
         it[Keys.LIVE_TITLE] = config.title
+        it[Keys.LIVE_AUTO_ROTATE_ENABLED] = config.autoRotateEnabled
+        it[Keys.LIVE_AUTO_ROTATE_INTERVAL_MIN] = config.autoRotateIntervalMinutes.coerceAtLeast(15L)
+        it[Keys.LIVE_LAST_AUTO_ROTATED_AT] = config.lastAutoRotatedAtMs
+    }
+
+    suspend fun setLiveAutoRotate(enabled: Boolean, intervalMinutes: Long? = null) = edit {
+        it[Keys.LIVE_AUTO_ROTATE_ENABLED] = enabled
+        if (intervalMinutes != null) {
+            it[Keys.LIVE_AUTO_ROTATE_INTERVAL_MIN] = intervalMinutes.coerceAtLeast(15L)
+        }
+    }
+
+    suspend fun updateLiveAutoRotateMedia(mediaPath: String, posterPath: String, lastRotatedAtMs: Long) = edit {
+        it[Keys.LIVE_MEDIA_PATH] = mediaPath
+        it[Keys.LIVE_POSTER_PATH] = posterPath
+        it[Keys.LIVE_LAST_AUTO_ROTATED_AT] = lastRotatedAtMs
     }
 
     private suspend fun edit(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {

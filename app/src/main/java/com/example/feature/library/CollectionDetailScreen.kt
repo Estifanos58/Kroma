@@ -34,7 +34,6 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,7 +42,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,8 +67,7 @@ import com.example.domain.policy.RotationLogic
 import com.example.ui.components.EmptyGalleryState
 import com.example.ui.components.KromaAmbientBackdrop
 import com.example.ui.components.KromaArtworkImage
-import com.example.ui.components.KromaGlassCard
-import com.example.ui.components.KromaGlassIconButton
+import com.example.ui.components.rememberResolvedArtworkModel
 import java.io.File
 
 @Composable
@@ -111,172 +108,234 @@ fun CollectionDetailScreen(
         availableCandidates.distinctBy { it.id }.filter { it.id !in existingIds }
     }
 
+    val summaryText = remember(items.size, imageItems.size, offlineReadyCount, onlineOnlyCount) {
+        buildList {
+            add("${items.size} item${if (items.size == 1) "" else "s"}")
+            if (imageItems.isNotEmpty() && offlineReadyCount > 0) add("$offlineReadyCount offline")
+            if (onlineOnlyCount > 0) add("$onlineOnlyCount online")
+        }.joinToString(" · ")
+    }
+
     KromaAmbientBackdrop(modifier = modifier) {
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(160.dp),
+            columns = GridCells.Adaptive(148.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("collection_detail_screen"),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 36.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 32.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Top bar & title
+            // Compact minimalist header + single-row actions
             item(key = "collection_detail_header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(top = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .padding(top = 4.dp, bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        KromaGlassIconButton(
-                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back to collections",
+                        IconButton(
                             onClick = onBack,
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
                             modifier = Modifier.testTag("collection_detail_back_button"),
-                        )
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back to collections",
+                                tint = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = collection.name,
-                                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onBackground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = collection.description.ifBlank { "Private collection" },
-                                style = MaterialTheme.typography.bodySmall,
+                                text = summaryText,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        IconButton(
+                            onClick = { showAddDialog = true },
+                            modifier = Modifier.testTag("collection_add_items_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Add images to collection",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                     }
 
-                    // Summary chips
+                    // Compact action row keeping existing theme colors
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CollectionStatPill("${items.size} item${if (items.size == 1) "" else "s"}")
-                        if (imageItems.isNotEmpty()) {
-                            CollectionStatPill(
-                                text = "$offlineReadyCount ready offline",
-                                accent = offlineReadyCount > 0,
-                            )
-                        }
-                        if (onlineOnlyCount > 0) {
-                            CollectionStatPill(
-                                text = "$onlineOnlyCount online-only",
-                                accent = false,
-                            )
-                        }
-                    }
-
-                    // Primary actions: Rotate & Add Images
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Button(
-                            onClick = onRotateCollection,
-                            shape = RoundedCornerShape(999.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onRotateCollection)
                                 .testTag("collection_rotate_button"),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Rounded.AutoMode, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Rotate Collection", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        OutlinedButton(
-                            onClick = { showAddDialog = true },
-                            shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.20f)),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("collection_add_items_button"),
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Add")
-                        }
-                    }
-
-                    if (imageItems.size >= 2) {
-                        OutlinedButton(
-                            onClick = onRotateCollectionDistinct,
-                            shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("collection_rotate_distinct_button"),
-                        ) {
-                            Icon(Icons.Rounded.AutoMode, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Rotate Different (Home ≠ Lock)", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-
-                    if (onlineOnlyCount > 0) {
-                        KromaGlassCard(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(38.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CloudDownload,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "$onlineOnlyCount image${if (onlineOnlyCount == 1) " needs" else "s need"} download for auto-rotation",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.AutoMode,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(16.dp),
                                     )
+                                    Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = "Tap Set on any image to preview & apply immediately, or download all for offline rotation.",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        text = "Rotate",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
-                            Button(
-                                onClick = onDownloadAll,
-                                enabled = !isDownloadingAll,
-                                shape = RoundedCornerShape(999.dp),
+                        }
+
+                        if (imageItems.size >= 2) {
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .weight(1f)
                                     .height(48.dp)
-                                    .testTag("collection_download_all_button"),
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(onClick = onRotateCollectionDistinct)
+                                    .testTag("collection_rotate_distinct_button"),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                if (isDownloadingAll) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary,
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Downloading…")
-                                } else {
-                                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Download All ($onlineOnlyCount)")
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color.Transparent,
+                                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(38.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.AutoMode,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = "Home ≠ Lock",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Slim inline offline download strip instead of a bulky multi-line card
+                    if (onlineOnlyCount > 0) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f))
+                                .padding(start = 12.dp, end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudDownload,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "$onlineOnlyCount online-only",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(enabled = !isDownloadingAll, onClick = onDownloadAll)
+                                    .testTag("collection_download_all_button"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (isDownloadingAll) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        if (isDownloadingAll) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(13.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                            )
+                                            Text(
+                                                text = "Saving…",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                            )
+                                        } else {
+                                            Text(
+                                                text = "Download ($onlineOnlyCount)",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -284,10 +343,12 @@ fun CollectionDetailScreen(
 
                     if (rotationAmoledOnly && hasNonAmoled) {
                         Text(
-                            text = "Tip: Rotating this collection will automatically turn off the AMOLED-only filter so all selected images are included.",
+                            text = "Rotating turns off the AMOLED-only filter automatically.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -330,29 +391,6 @@ fun CollectionDetailScreen(
 }
 
 @Composable
-private fun CollectionStatPill(text: String, accent: Boolean = false) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = if (accent) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
-        },
-        border = BorderStroke(
-            0.6.dp,
-            if (accent) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.12f),
-        ),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (accent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-        )
-    }
-}
-
-@Composable
 private fun CollectionMediaCard(
     wallpaper: Wallpaper,
     isOfflineReady: Boolean,
@@ -360,19 +398,19 @@ private fun CollectionMediaCard(
     onPreviewAndSet: () -> Unit,
     onRemove: () -> Unit,
 ) {
-    val model = com.example.ui.components.rememberResolvedArtworkModel(
+    val model = rememberResolvedArtworkModel(
         localFilePath = wallpaper.localFilePath,
         fallbackUri = wallpaper.thumbnailUri,
     )
 
     Surface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.12f)),
+        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.10f)),
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(0.68f)
-            .clip(RoundedCornerShape(22.dp))
+            .aspectRatio(0.72f)
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onOpenDetail)
             .testTag("collection_item_card_${wallpaper.id}"),
     ) {
@@ -385,42 +423,41 @@ private fun CollectionMediaCard(
                 modifier = Modifier.fillMaxSize(),
             )
 
-            // Bottom legibility scrim
+            // Compact bottom legibility scrim
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(120.dp)
+                    .height(68.dp)
                     .align(Alignment.BottomCenter)
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color.Black.copy(alpha = 0.55f),
-                                Color.Black.copy(alpha = 0.92f),
+                                Color.Black.copy(alpha = 0.45f),
+                                Color.Black.copy(alpha = 0.86f),
                             ),
                         ),
                     ),
             )
 
-            // Top-left offline/online status badge
+            // Subtle top-left status pill
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = Color.Black.copy(alpha = 0.62f),
-                border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.18f)),
+                color = Color.Black.copy(alpha = 0.52f),
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(10.dp),
+                    .padding(7.dp),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Icon(
                         imageVector = if (isOfflineReady) Icons.Rounded.CheckCircle else Icons.Rounded.CloudOff,
                         contentDescription = null,
-                        tint = if (isOfflineReady) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(12.dp),
+                        tint = if (isOfflineReady) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.82f),
+                        modifier = Modifier.size(10.dp),
                     )
                     Text(
                         text = when {
@@ -434,62 +471,66 @@ private fun CollectionMediaCard(
                 }
             }
 
-            // Top-right remove button (48.dp touch target)
+            // Minimal top-right remove button (48.dp touch target)
             IconButton(
                 onClick = onRemove,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(2.dp)
                     .testTag("collection_item_remove_${wallpaper.id}"),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(24.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.60f)),
+                        .background(Color.Black.copy(alpha = 0.54f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "Remove ${wallpaper.title} from collection",
                         tint = Color.White,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(13.dp),
                     )
                 }
             }
 
-            // Bottom title and quick Set button
-            Column(
+            // Compact inline title + subtle Set pill (keeps primary/onPrimary colors)
+            Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(start = 8.dp, end = 4.dp, bottom = 0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
                     text = wallpaper.title,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                     color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
                 if (wallpaper.mediaType == MediaType.IMAGE) {
-                    Button(
-                        onClick = onPreviewAndSet,
-                        shape = RoundedCornerShape(999.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
                             .height(48.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onPreviewAndSet)
                             .testTag("collection_item_set_${wallpaper.id}"),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.Wallpaper, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Set", style = MaterialTheme.typography.labelLarge)
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
+                        ) {
+                            Text(
+                                text = "Set",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -571,6 +612,10 @@ private fun AddItemsToCollectionDialog(
             Button(
                 onClick = { onConfirm(candidates.filter { it.id in selectedIds }) },
                 enabled = selectedIds.isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
                 modifier = Modifier.testTag("collection_add_confirm_button"),
             ) {
                 Text(if (selectedIds.isEmpty()) "Add" else "Add (${selectedIds.size})")

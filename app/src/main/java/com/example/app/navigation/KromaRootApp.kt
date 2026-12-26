@@ -394,6 +394,9 @@ fun KromaRootApp(
                             isDownloadingOriginal = previewUi.isDownloadingFitPreview,
                             downloadError = previewUi.fitPreviewError,
                             onRetryDownload = { previewViewModel.retryFitPreviewDownload(settingsViewModel::refreshStorageStats) },
+                            initialBorderMode = settings.originalBorderMode,
+                            initialBorderColorHex = settings.originalBorderColorHex,
+                            onBorderChanged = settingsViewModel::setOriginalBorder,
                         )
                     }
                     editingTarget != null -> {
@@ -423,15 +426,7 @@ fun KromaRootApp(
                     selectedWp != null -> {
                         val favoriteIds by libraryViewModel.favoriteIds.collectAsStateWithLifecycle()
                         val collections by libraryViewModel.collections.collectAsStateWithLifecycle()
-                        val homeUi by discoveryViewModel.homeUi.collectAsStateWithLifecycle()
-                        val exploreUi by discoveryViewModel.exploreUi.collectAsStateWithLifecycle()
-                        val similarItems = remember(
-                            selectedWp.id,
-                            homeUi.featured,
-                            homeUi.latest,
-                            homeUi.spaceFeed,
-                            exploreUi.results,
-                        ) {
+                        val similarItems = remember(selectedWp.id) {
                             discoveryViewModel.getSimilarWallpapers(selectedWp)
                         }
                         WallpaperDetailScreen(
@@ -755,6 +750,7 @@ private fun AutoRotationModalHost(
     val homeWallpaperState by rotationViewModel.homeWallpaperState.collectAsStateWithLifecycle()
     val lockWallpaperState by rotationViewModel.lockWallpaperState.collectAsStateWithLifecycle()
     val appliedHistory by rotationViewModel.appliedHistory.collectAsStateWithLifecycle()
+    val liveAutoRotateState by settingsViewModel.liveAutoRotateState.collectAsStateWithLifecycle()
 
     val localRotationPool = remember(downloadedWallpapers, localMedia) {
         (downloadedWallpapers + localMedia.filter {
@@ -797,6 +793,9 @@ private fun AutoRotationModalHost(
         onSetPrefetchWifiCharging = settingsViewModel::setRotationPrefetchWifiCharging,
         appliedHistory = appliedHistory,
         onUndoSlot = rotationViewModel::undoLastRotation,
+        liveAutoRotateEnabled = liveAutoRotateState.first,
+        liveAutoRotateIntervalMinutes = liveAutoRotateState.second,
+        onSetLiveAutoRotate = settingsViewModel::setLiveAutoRotate,
     )
 }
 

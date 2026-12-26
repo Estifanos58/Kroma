@@ -80,6 +80,8 @@ class WallpaperApplyManager(
         panX: Float = 0f,
         panY: Float = 0f,
         cropSpec: WallpaperCropSpec? = null,
+        borderMode: com.example.domain.policy.OriginalBorderMode = com.example.domain.policy.OriginalBorderMode.BLUR,
+        borderColorHex: Long = WallpaperCropMath.DEFAULT_BORDER_COLOR_HEX,
     ): ApplyWallpaperResult = withContext(Dispatchers.IO) {
         if (!file.exists()) {
             return@withContext ApplyWallpaperResult.Error("Local file not found. Download or import it first.")
@@ -93,20 +95,18 @@ class WallpaperApplyManager(
             targetWidthPx = screenW,
             targetHeightPx = screenH,
             preserveOriginal = defaultPreserveOriginal,
+            borderMode = borderMode,
+            borderColorHex = borderColorHex,
         )).clamped()
 
         val windowMaxDim = maxOf(screenW, screenH).coerceAtLeast(1080)
-        val maxDim = if (effectiveSpec.isUncroppedOriginal) {
-            minOf(WallpaperCropMath.MAX_HIGH_RES_CAP, (windowMaxDim * 2).coerceAtLeast(2560))
-        } else {
-            minOf(
-                WallpaperCropMath.computeSafeMaxDimension(
-                    effectiveSpec.targetWidthPx,
-                    effectiveSpec.targetHeightPx,
-                ),
-                (windowMaxDim * 1.5f).toInt().coerceAtLeast(1920),
-            )
-        }
+        val maxDim = minOf(
+            WallpaperCropMath.computeSafeMaxDimension(
+                effectiveSpec.targetWidthPx,
+                effectiveSpec.targetHeightPx,
+            ),
+            (windowMaxDim * 1.5f).toInt().coerceAtLeast(1920),
+        )
 
         val decodedResult = decodeBoundedBitmapWithExifResult(file, maxDimension = maxDim)
         val decoded = decodedResult.getOrElse { err ->
@@ -366,11 +366,7 @@ class WallpaperApplyManager(
         fun renderExactCropBitmap(
             decoded: Bitmap,
             spec: WallpaperCropSpec,
-            maxDimension: Int = if (spec.isUncroppedOriginal) {
-                WallpaperCropMath.MAX_HIGH_RES_CAP
-            } else {
-                WallpaperCropMath.computeSafeMaxDimension(spec.targetWidthPx, spec.targetHeightPx)
-            },
+            maxDimension: Int = WallpaperCropMath.computeSafeMaxDimension(spec.targetWidthPx, spec.targetHeightPx),
         ): Result<Bitmap> = WallpaperImageProcessor.renderExactCropBitmap(decoded, spec, maxDimension)
 
         fun applyReadabilityEffects(source: Bitmap, dimAmount: Float, blurAmount: Float): Bitmap =

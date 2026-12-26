@@ -119,18 +119,34 @@ fun WallpaperDetailScreen(
     }
     val model: Any = localFile ?: wallpaper.previewUri
 
+    val scrollState = rememberScrollState()
+    androidx.compose.runtime.LaunchedEffect(wallpaper.id) {
+        scrollState.scrollTo(0)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(scrollState),
     ) {
-        Box(
+        androidx.compose.foundation.layout.BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(460.dp)
                 .background(Color.Black),
         ) {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val heroW = with(density) { maxWidth.roundToPx() }.coerceAtLeast(1)
+            val heroH = with(density) { maxHeight.roundToPx() }.coerceAtLeast(1)
+            val heroRequest = remember(model, heroW, heroH) {
+                coil.request.ImageRequest.Builder(context)
+                    .data(model)
+                    .size(heroW, heroH)
+                    .precision(coil.size.Precision.INEXACT)
+                    .crossfade(true)
+                    .build()
+            }
             if (wallpaper.mediaType == MediaType.VIDEO && (localFile != null || wallpaper.downloadUri != null)) {
                 MutedVideoPreview(
                     uri = localFile?.let { Uri.fromFile(it) } ?: Uri.parse(wallpaper.downloadUri ?: wallpaper.previewUri),
@@ -139,10 +155,12 @@ fun WallpaperDetailScreen(
                 )
             } else {
                 AsyncImage(
-                    model = model,
+                    model = heroRequest,
                     contentDescription = wallpaper.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("detail_hero_image"),
                 )
             }
 

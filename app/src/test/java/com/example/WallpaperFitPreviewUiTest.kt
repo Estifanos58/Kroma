@@ -5,6 +5,7 @@ import android.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -14,6 +15,7 @@ import com.example.domain.model.MediaType
 import com.example.domain.model.Wallpaper
 import com.example.domain.model.WallpaperOrientation
 import com.example.domain.model.WallpaperTarget
+import com.example.domain.policy.OriginalBorderMode
 import com.example.domain.policy.WallpaperCropSpec
 import com.example.feature.detail.WallpaperFitPreviewScreen
 import com.example.ui.theme.KromaTheme
@@ -63,7 +65,7 @@ class WallpaperFitPreviewUiTest {
     }
 
     @Test
-    fun confirmButton_disabledWhileDownloadingCanonicalOriginal() {
+    fun confirmButton_disabledWhileDownloadingCanonicalOriginal_andShowsThumbnail() {
         composeTestRule.setContent {
             KromaTheme {
                 WallpaperFitPreviewScreen(
@@ -79,6 +81,7 @@ class WallpaperFitPreviewUiTest {
             }
         }
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("fit_preview_loading_thumbnail").assertIsDisplayed()
         composeTestRule.onNodeWithTag("fit_preview_confirm_button").assertIsNotEnabled()
         composeTestRule.onNodeWithText("Preparing Original Image…").assertIsDisplayed()
     }
@@ -110,7 +113,7 @@ class WallpaperFitPreviewUiTest {
     }
 
     @Test
-    fun presetTargetOverlayAndConfirm_emitExactCropSpecWhenCanonicalFileExists() {
+    fun adjustModePresetTargetOverlayAndConfirm_emitExactCropSpecWhenCanonicalFileExists() {
         var appliedTarget: WallpaperTarget? = null
         var appliedSpec: WallpaperCropSpec? = null
 
@@ -135,23 +138,25 @@ class WallpaperFitPreviewUiTest {
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag("fit_preview_confirm_button").assertIsEnabled()
 
+            composeTestRule.onNodeWithTag("fit_mode_ADJUST").performClick()
             composeTestRule.onNodeWithTag("fit_preset_RATIO_9_16").performClick()
-            composeTestRule.onNodeWithTag("fit_overlay_mode_2").performClick()
             composeTestRule.onNodeWithTag("fit_target_LOCK").performClick()
             composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("preview_overlay_lock").assertIsDisplayed()
 
             composeTestRule.onNodeWithTag("fit_preview_confirm_button").performClick()
             composeTestRule.waitForIdle()
         }
 
         assertEquals(WallpaperTarget.LOCK, appliedTarget)
+        assertEquals(false, appliedSpec?.preserveOriginal)
         assertEquals(1080, appliedSpec?.targetWidthPx)
         assertEquals(1920, appliedSpec?.targetHeightPx)
         assertEquals(1f, appliedSpec?.zoom ?: 0f, 0.001f)
     }
 
     @Test
-    fun defaultModeAndReset_preserveOriginalCanonicalDimensionsWithoutCropping() {
+    fun defaultFitModeAndReset_preserveScreenSizedOriginalCanvasWithBorderMode() {
         var initialSpec: WallpaperCropSpec? = null
         var afterResetSpec: WallpaperCropSpec? = null
 
@@ -173,9 +178,11 @@ class WallpaperFitPreviewUiTest {
                 }
             }
             composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("fit_border_BLACK").performClick()
             composeTestRule.onNodeWithTag("fit_preview_confirm_button").performClick()
             composeTestRule.waitForIdle()
 
+            composeTestRule.onNodeWithTag("fit_mode_ADJUST").performClick()
             composeTestRule.onNodeWithTag("fit_preset_SQUARE_1_1").performClick()
             composeTestRule.onNodeWithTag("fit_preview_reset_button").performClick()
             composeTestRule.onNodeWithTag("fit_preview_confirm_button").performClick()
@@ -183,16 +190,18 @@ class WallpaperFitPreviewUiTest {
         }
 
         assertTrue(initialSpec?.isUncroppedOriginal == true)
-        assertEquals(200, initialSpec?.targetWidthPx)
-        assertEquals(400, initialSpec?.targetHeightPx)
+        assertEquals(OriginalBorderMode.BLACK, initialSpec?.borderMode)
+        assertEquals(1080, initialSpec?.targetWidthPx)
+        assertEquals(2400, initialSpec?.targetHeightPx)
 
         assertTrue(afterResetSpec?.isUncroppedOriginal == true)
-        assertEquals(200, afterResetSpec?.targetWidthPx)
-        assertEquals(400, afterResetSpec?.targetHeightPx)
+        assertEquals(OriginalBorderMode.BLACK, afterResetSpec?.borderMode)
+        assertEquals(1080, afterResetSpec?.targetWidthPx)
+        assertEquals(2400, afterResetSpec?.targetHeightPx)
     }
 
     @Test
-    fun explicitExactPreset_switchesToPhoneScreenCropDimensions() {
+    fun explicitFillMode_switchesToPhoneScreenCropDimensions() {
         var appliedSpec: WallpaperCropSpec? = null
 
         withTempCanonicalImage { canonicalFile ->
@@ -211,7 +220,7 @@ class WallpaperFitPreviewUiTest {
                 }
             }
             composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithTag("fit_preset_EXACT_PHONE").performClick()
+            composeTestRule.onNodeWithTag("fit_mode_FILL").performClick()
             composeTestRule.onNodeWithTag("fit_preview_confirm_button").performClick()
             composeTestRule.waitForIdle()
         }
@@ -219,5 +228,133 @@ class WallpaperFitPreviewUiTest {
         assertEquals(false, appliedSpec?.preserveOriginal)
         assertEquals(1080, appliedSpec?.targetWidthPx)
         assertEquals(2400, appliedSpec?.targetHeightPx)
+    }
+
+    @Test
+    fun stateSurvivesScreenRotation_viaStateRestorationTester() {
+        val restorationTester = StateRestorationTester(composeTestRule)
+        var appliedTarget: WallpaperTarget? = null
+        var appliedSpec: WallpaperCropSpec? = null
+
+        withTempCanonicalImage { canonicalFile ->
+            restorationTester.setContent {
+                KromaTheme {
+                    WallpaperFitPreviewScreen(
+                        wallpaper = sampleWallpaper(localPath = canonicalFile.absolutePath),
+                        screenWidthPx = 1080,
+                        screenHeightPx = 2400,
+                        isApplying = false,
+                        statusMessage = null,
+                        isDownloadingOriginal = false,
+                        onBack = {},
+                        onConfirmApply = { target, spec ->
+                            appliedTarget = target
+                            appliedSpec = spec
+                        },
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("fit_border_COLOR").performClick()
+            composeTestRule.onNodeWithTag("fit_target_LOCK").performClick()
+            composeTestRule.waitForIdle()
+
+            // Simulate configuration change / rotation
+            restorationTester.emulateSavedInstanceStateRestore()
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag("fit_preview_confirm_button").performClick()
+            composeTestRule.waitForIdle()
+        }
+
+        assertEquals(WallpaperTarget.LOCK, appliedTarget)
+        assertEquals(OriginalBorderMode.COLOR, appliedSpec?.borderMode)
+        assertTrue(appliedSpec?.isUncroppedOriginal == true)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w411dp-h915dp-xhdpi")
+    fun realisticPhoneFrame_staysDisplayedAcrossFitFillAndAdjustModes() {
+        var appliedSpec: WallpaperCropSpec? = null
+
+        withTempCanonicalImage { canonicalFile ->
+            composeTestRule.setContent {
+                KromaTheme {
+                    WallpaperFitPreviewScreen(
+                        wallpaper = sampleWallpaper(localPath = canonicalFile.absolutePath),
+                        screenWidthPx = 1080,
+                        screenHeightPx = 2400,
+                        isApplying = false,
+                        statusMessage = null,
+                        isDownloadingOriginal = false,
+                        onBack = {},
+                        onConfirmApply = { _, spec -> appliedSpec = spec },
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("realistic_phone_frame").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("phone_frame_camera_cutout").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("fit_preview_viewport").assertIsDisplayed()
+
+            composeTestRule.onNodeWithTag("fit_mode_FILL").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("realistic_phone_frame").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("phone_frame_camera_cutout").assertIsDisplayed()
+
+            composeTestRule.onNodeWithTag("fit_mode_ADJUST").performClick()
+            composeTestRule.onNodeWithTag("fit_preset_RATIO_9_16").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("realistic_phone_frame").assertIsDisplayed()
+
+            composeTestRule.onNodeWithTag("fit_mode_FIT").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("realistic_phone_frame").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("fit_preview_confirm_button").performClick()
+            composeTestRule.waitForIdle()
+        }
+
+        assertTrue(appliedSpec?.isUncroppedOriginal == true)
+        assertEquals(1080, appliedSpec?.targetWidthPx)
+        assertEquals(2400, appliedSpec?.targetHeightPx)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w411dp-h915dp-xhdpi")
+    fun unifiedTargetSelector_switchesLiveOverlayAndSupportsCleanToggle() {
+        withTempCanonicalImage { canonicalFile ->
+            composeTestRule.setContent {
+                KromaTheme {
+                    WallpaperFitPreviewScreen(
+                        wallpaper = sampleWallpaper(localPath = canonicalFile.absolutePath),
+                        screenWidthPx = 1080,
+                        screenHeightPx = 2400,
+                        isApplying = false,
+                        statusMessage = null,
+                        isDownloadingOriginal = false,
+                        onBack = {},
+                        onConfirmApply = { _, _ -> },
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+            // Default Both shows Home overlay
+            composeTestRule.onNodeWithTag("preview_overlay_home").assertIsDisplayed()
+
+            // Selecting Lock automatically displays Lock overlay
+            composeTestRule.onNodeWithTag("fit_target_LOCK").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("preview_overlay_lock").assertIsDisplayed()
+
+            // Hiding overlay gives a clean wallpaper preview
+            composeTestRule.onNodeWithTag("fit_overlay_toggle").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("preview_overlay_lock").assertDoesNotExist()
+
+            // Selecting Home automatically re-enables overlay and shows Home screen
+            composeTestRule.onNodeWithTag("fit_target_HOME").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("preview_overlay_home").assertIsDisplayed()
+        }
     }
 }

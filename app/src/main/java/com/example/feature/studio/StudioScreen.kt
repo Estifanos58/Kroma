@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CloudUpload
@@ -61,20 +62,18 @@ import com.example.domain.model.MediaType
 import com.example.platform.livewallpaper.KromaLiveWallpaperService
 import com.example.ui.components.KromaAmbientBackdrop
 import com.example.ui.components.KromaArtworkImage
-import com.example.ui.components.KromaGlassCard
 import com.example.ui.components.KromaSectionHeader
 import com.example.ui.components.ParallaxDepthPreviewCard
 import com.example.ui.components.ParallaxStrengthControlBlock
 import com.example.ui.components.rememberParallaxSensorType
 import java.io.File
 
-private val EditableCardShape = RoundedCornerShape(20.dp)
-private val EditableCardBorder = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.12f))
+private val StudioTileShape = RoundedCornerShape(16.dp)
+private val EditableCardShape = RoundedCornerShape(14.dp)
 private val EditableScrimBrush = Brush.verticalGradient(
-    listOf(Color.Transparent, Color.Black.copy(alpha = 0.84f)),
+    listOf(Color.Transparent, Color.Black.copy(alpha = 0.80f)),
 )
 private val EditableBadgeShape = RoundedCornerShape(999.dp)
-private val StudioCardShape22 = RoundedCornerShape(22.dp)
 
 @Composable
 fun StudioScreen(
@@ -113,42 +112,34 @@ fun StudioScreen(
     KromaAmbientBackdrop(modifier = modifier, enabled = showAmbientBackdrop) {
         LazyColumn(
             modifier = Modifier.fillMaxSize().testTag("studio_list"),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 112.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 112.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "studio_header", contentType = "header") {
-                Column(
+                Text(
+                    text = "Studio",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier
                         .statusBarsPadding()
-                        .padding(horizontal = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "Studio",
-                        style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Text(
-                        text = "Private import, darkroom editing & live wallpapers",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                )
             }
 
+            // Compact borderless 2x2 action grid + sleek Procedural Studio row (exact same colors)
             item(key = "studio_actions", contentType = "actions") {
                 Column(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        StudioTileCard(
+                        StudioCompactTile(
                             icon = Icons.Rounded.AddPhotoAlternate,
-                            title = "Import Media",
-                            subtitle = "Zero-permission Photo Picker",
+                            title = "Import",
+                            subtitle = "Photos & video",
                             accentColor = MaterialTheme.colorScheme.primary,
                             testTag = "studio_import_button",
                             onClick = {
@@ -156,10 +147,10 @@ fun StudioScreen(
                             },
                             modifier = Modifier.weight(1f),
                         )
-                        StudioTileCard(
+                        StudioCompactTile(
                             icon = Icons.Rounded.VideoLibrary,
                             title = "Video Live",
-                            subtitle = "Muted loop ≤60s",
+                            subtitle = "Muted loop",
                             accentColor = MaterialTheme.colorScheme.tertiary,
                             testTag = "studio_import_video_button",
                             onClick = {
@@ -170,12 +161,12 @@ fun StudioScreen(
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        StudioTileCard(
+                        StudioCompactTile(
                             icon = Icons.Rounded.Layers,
-                            title = "Parallax Depth",
-                            subtitle = "Gyroscope ${(parallaxIntensity * 100).toInt()}%",
+                            title = "Parallax",
+                            subtitle = "${(parallaxIntensity * 100).toInt()}% depth",
                             accentColor = MaterialTheme.colorScheme.secondary,
                             testTag = "studio_parallax_button",
                             onClick = {
@@ -207,266 +198,243 @@ fun StudioScreen(
                             },
                             modifier = Modifier.weight(1f),
                         )
-                        StudioTileCard(
+                        StudioCompactTile(
                             icon = Icons.Rounded.CloudUpload,
                             title = "Publish",
-                            subtitle = if (isCommunityEnabled) "Share to community" else "Backend optional",
+                            subtitle = if (isCommunityEnabled) "Community" else "Optional",
                             accentColor = MaterialTheme.colorScheme.secondary,
                             testTag = "studio_community_upload_button",
                             onClick = onOpenCommunityUpload,
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    val primaryColor = MaterialTheme.colorScheme.primary
-                    val tertiaryColor = MaterialTheme.colorScheme.tertiary
-                    val proceduralBorder = remember(primaryColor, tertiaryColor) {
-                        BorderStroke(
-                            0.8.dp,
-                            Brush.horizontalGradient(
-                                listOf(
-                                    primaryColor.copy(alpha = 0.45f),
-                                    tertiaryColor.copy(alpha = 0.25f),
-                                ),
-                            ),
-                        )
-                    }
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(StudioCardShape22)
+                            .clip(StudioTileShape)
                             .clickable(onClick = onOpenProceduralStudio)
                             .testTag("studio_procedural_button"),
-                        shape = StudioCardShape22,
-                        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-                        border = proceduralBorder,
+                        shape = StudioTileShape,
+                        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f),
                     ) {
                         Row(
-                            modifier = Modifier.padding(16.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.AutoAwesome,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(22.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Procedural Wallpaper Studio",
-                                    style = MaterialTheme.typography.titleMedium,
+                                    text = "Procedural Studio",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "Offline shaders & canvas art",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Quiet minimalist Parallax Sensitivity card (preserves all colors & testTags)
+            item(key = "studio_parallax_controls", contentType = "parallax_card") {
+                Surface(
+                    shape = StudioTileShape,
+                    color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.68f),
+                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.08f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .testTag("studio_parallax_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Layers,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Parallax Depth",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = "Offline AGSL shaders & canvas art · Export PNG",
+                                    text = "Tilt phone or drag preview",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                            Switch(
+                                checked = parallaxEnabled,
+                                onCheckedChange = { onSetParallax(it, parallaxIntensity, parallaxBatterySaver) },
+                                modifier = Modifier.testTag("parallax_enable_switch"),
+                            )
                         }
-                    }
-                }
-            }
 
-            item(key = "studio_parallax_controls", contentType = "parallax_card") {
-                KromaGlassCard(
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .testTag("studio_parallax_card"),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Layers,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Live Parallax Sensitivity",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = "Tilt your phone or drag preview to feel depth",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = parallaxEnabled,
-                            onCheckedChange = { onSetParallax(it, parallaxIntensity, parallaxBatterySaver) },
-                            modifier = Modifier.testTag("parallax_enable_switch"),
+                        ParallaxDepthPreviewCard(
+                            previewImageFile = previewImage?.managedFilePath?.let { File(it) },
+                            intensity = parallaxIntensity,
+                            enabled = parallaxEnabled,
+                            batterySaver = parallaxBatterySaver,
+                            sensorType = sensorType,
+                            isActive = isTabActive,
                         )
-                    }
 
-                    ParallaxDepthPreviewCard(
-                        previewImageFile = previewImage?.managedFilePath?.let { File(it) },
-                        intensity = parallaxIntensity,
-                        enabled = parallaxEnabled,
-                        batterySaver = parallaxBatterySaver,
-                        sensorType = sensorType,
-                        isActive = isTabActive,
-                    )
-
-                    ParallaxStrengthControlBlock(
-                        intensity = parallaxIntensity,
-                        enabled = parallaxEnabled,
-                        batterySaver = parallaxBatterySaver,
-                        sensorType = sensorType,
-                        onIntensityChange = { next ->
-                            onSetParallax(parallaxEnabled, next, parallaxBatterySaver)
-                        },
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSetParallax(parallaxEnabled, parallaxIntensity, !parallaxBatterySaver) }
-                            .padding(vertical = 2.dp)
-                            .testTag("parallax_battery_saver_switch"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("Battery-saving mode", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "Pauses gyroscope sensor while active",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = parallaxBatterySaver,
-                            onCheckedChange = { onSetParallax(parallaxEnabled, parallaxIntensity, it) },
-                        )
-                    }
-
-                    Button(
-                        onClick = {
-                            if (previewImage?.managedFilePath != null) {
-                                onSetParallax(true, parallaxIntensity, parallaxBatterySaver)
-                                onApplyParallax(
-                                    LiveWallpaperConfig(
-                                        mode = LiveWallpaperMode.PARALLAX_IMAGE,
-                                        mediaPath = previewImage.managedFilePath,
-                                        posterPath = previewImage.managedFilePath,
-                                        parallaxEnabled = true,
-                                        parallaxIntensity = parallaxIntensity,
-                                        batterySaver = parallaxBatterySaver,
-                                        title = previewImage.title,
-                                    ),
-                                )
-                                runCatching {
-                                    val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
-                                        putExtra(
-                                            WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
-                                            ComponentName(context, KromaLiveWallpaperService::class.java),
-                                        )
-                                    }
-                                    context.startActivity(intent)
-                                }
-                            } else {
-                                mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            }
-                        },
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("studio_apply_parallax_button"),
-                    ) {
-                        Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            if (previewImage != null) {
-                                "Apply Parallax Live Wallpaper"
-                            } else {
-                                "Pick Image for Parallax Wallpaper"
+                        ParallaxStrengthControlBlock(
+                            intensity = parallaxIntensity,
+                            enabled = parallaxEnabled,
+                            batterySaver = parallaxBatterySaver,
+                            sensorType = sensorType,
+                            onIntensityChange = { next ->
+                                onSetParallax(parallaxEnabled, next, parallaxBatterySaver)
                             },
                         )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSetParallax(parallaxEnabled, parallaxIntensity, !parallaxBatterySaver) }
+                                .padding(vertical = 2.dp)
+                                .testTag("parallax_battery_saver_switch"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("Battery-saving mode", style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    "Pauses gyroscope sensor",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = parallaxBatterySaver,
+                                onCheckedChange = { onSetParallax(parallaxEnabled, parallaxIntensity, it) },
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                if (previewImage?.managedFilePath != null) {
+                                    onSetParallax(true, parallaxIntensity, parallaxBatterySaver)
+                                    onApplyParallax(
+                                        LiveWallpaperConfig(
+                                            mode = LiveWallpaperMode.PARALLAX_IMAGE,
+                                            mediaPath = previewImage.managedFilePath,
+                                            posterPath = previewImage.managedFilePath,
+                                            parallaxEnabled = true,
+                                            parallaxIntensity = parallaxIntensity,
+                                            batterySaver = parallaxBatterySaver,
+                                            title = previewImage.title,
+                                        ),
+                                    )
+                                    runCatching {
+                                        val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
+                                            putExtra(
+                                                WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                                                ComponentName(context, KromaLiveWallpaperService::class.java),
+                                            )
+                                        }
+                                        context.startActivity(intent)
+                                    }
+                                } else {
+                                    mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                }
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("studio_apply_parallax_button"),
+                        ) {
+                            Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (previewImage != null) {
+                                    "Apply Parallax"
+                                } else {
+                                    "Pick Image for Parallax"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
                     }
                 }
             }
 
+            // Quiet single-line privacy caption (no heavy card box)
             item(key = "studio_privacy_note", contentType = "note") {
-                val primaryColor = MaterialTheme.colorScheme.primary
-                val privacyBorder = remember(primaryColor) {
-                    BorderStroke(
-                        0.75.dp,
-                        Brush.horizontalGradient(
-                            listOf(
-                                primaryColor.copy(alpha = 0.35f),
-                                Color.White.copy(alpha = 0.08f),
-                            ),
-                        ),
-                    )
-                }
-                Surface(
-                    shape = EditableCardShape,
-                    color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f),
-                    border = privacyBorder,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = "Private on-device studio",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = "Originals stay untouched. Edited copies strip GPS EXIF metadata automatically and live wallpapers pause when your screen is off.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+                Text(
+                    text = "Originals stay untouched · GPS EXIF stripped automatically.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
             }
 
             if (editableImages.isNotEmpty()) {
                 item(key = "studio_editable_images", contentType = "editable_shelf") {
-                    KromaSectionHeader("Edit a Local Image", "Tap any photo to open the darkroom editor")
-                    Spacer(modifier = Modifier.height(10.dp))
+                    KromaSectionHeader("Local Images", "Tap to edit")
+                    Spacer(modifier = Modifier.height(6.dp))
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(editableImages, key = { it.id }, contentType = { "editable_image" }) { item ->
                             val imageFile = remember(item.managedFilePath) { File(item.managedFilePath!!) }
                             Surface(
                                 modifier = Modifier
-                                    .width(134.dp)
-                                    .height(184.dp)
+                                    .width(116.dp)
+                                    .height(156.dp)
                                     .clip(EditableCardShape)
                                     .clickable { onOpenEditor(item) },
                                 shape = EditableCardShape,
                                 color = MaterialTheme.colorScheme.surfaceContainer,
-                                border = EditableCardBorder,
                             ) {
                                 Box(Modifier.fillMaxSize()) {
                                     KromaArtworkImage(
@@ -481,7 +449,7 @@ fun StudioScreen(
                                         modifier = Modifier
                                             .align(Alignment.BottomCenter)
                                             .fillMaxWidth()
-                                            .height(54.dp)
+                                            .height(44.dp)
                                             .background(EditableScrimBrush),
                                     )
                                     Text(
@@ -492,10 +460,10 @@ fun StudioScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier
                                             .align(Alignment.BottomStart)
-                                            .padding(start = 10.dp, end = 42.dp, bottom = 10.dp),
+                                            .padding(start = 8.dp, end = 34.dp, bottom = 8.dp),
                                     )
                                     Surface(
-                                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
                                         shape = EditableBadgeShape,
                                         color = MaterialTheme.colorScheme.primary,
                                     ) {
@@ -503,7 +471,7 @@ fun StudioScreen(
                                             Icons.Rounded.Edit,
                                             contentDescription = "Edit",
                                             tint = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.padding(6.dp).size(14.dp),
+                                            modifier = Modifier.padding(5.dp).size(12.dp),
                                         )
                                     }
                                 }
@@ -517,7 +485,7 @@ fun StudioScreen(
 }
 
 @Composable
-private fun StudioTileCard(
+private fun StudioCompactTile(
     icon: ImageVector,
     title: String,
     subtitle: String,
@@ -526,43 +494,46 @@ private fun StudioTileCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tileBorder = remember(accentColor) {
-        BorderStroke(
-            0.75.dp,
-            Brush.verticalGradient(
-                listOf(
-                    accentColor.copy(alpha = 0.38f),
-                    Color.White.copy(alpha = 0.08f),
-                ),
-            ),
-        )
-    }
     Surface(
         modifier = modifier
-            .height(142.dp)
-            .clip(StudioCardShape22)
+            .height(68.dp)
+            .clip(StudioTileShape)
             .clickable(onClick = onClick)
             .testTag(testTag),
-        shape = StudioCardShape22,
-        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-        border = tileBorder,
+        shape = StudioTileShape,
+        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f),
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(accentColor.copy(alpha = 0.16f)),
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(accentColor.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(22.dp))
+                Icon(icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
             }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

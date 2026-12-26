@@ -189,6 +189,103 @@ class Phase3And4FeatureTest {
         assertTrue(RotationTriggerEvaluator.oemTipFor("OnePlus", false).contains("OnePlus"))
         assertTrue(RotationTriggerEvaluator.oemTipFor("GenericPhone", false).contains("unrestricted"))
         assertTrue(RotationTriggerEvaluator.oemTipFor("Samsung", true).contains("Unrestricted background"))
+
+        assertTrue(RotationTriggerEvaluator.isTranssionOem("TECNO MOBILE LIMITED", "TECNO"))
+        assertTrue(RotationTriggerEvaluator.isTranssionOem("Infinix", "Infinix"))
+        assertTrue(RotationTriggerEvaluator.isTranssionOem("TRANSSION", "itel"))
+        assertFalse(RotationTriggerEvaluator.isTranssionOem("Google", "google"))
+
+        assertEquals("Tecno · HiOS", RotationTriggerEvaluator.oemDisplayNameFor("TECNO MOBILE LIMITED", "TECNO"))
+        assertEquals("Infinix · XOS", RotationTriggerEvaluator.oemDisplayNameFor("TRANSSION", "Infinix"))
+        assertEquals("itel · itelOS", RotationTriggerEvaluator.oemDisplayNameFor("itel", "itel"))
+
+        assertTrue(RotationTriggerEvaluator.oemTipFor("TECNO", false).contains("Phone Master"))
+        assertTrue(RotationTriggerEvaluator.oemTipFor("Infinix", false).contains("Battery Lab"))
+        assertTrue(RotationTriggerEvaluator.oemTipFor("TRANSSION", false, brand = "itel").contains("itelOS"))
+        assertTrue(RotationTriggerEvaluator.oemTipFor("TECNO", true).contains("Phone Master"))
+
+        val tecnoChecklist = RotationTriggerEvaluator.checklistFor("TECNO", "TECNO", ignoringOptimizations = false)
+        assertTrue(tecnoChecklist.any { it.contains("Unrestricted") })
+        assertTrue(tecnoChecklist.any { it.contains("Phone Master") })
+        assertTrue(tecnoChecklist.any { it.contains("Recents") })
+
+        val transsionIntents = RotationTriggerEvaluator.buildBatterySettingsIntents("com.aistudio.kroma.vqnzxk", "TECNO", "TECNO")
+        assertTrue(transsionIntents.any { it.component?.packageName?.contains("transsion") == true })
+        assertTrue(transsionIntents.any { it.action == android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS })
+        assertTrue(transsionIntents.any { it.action == android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS })
+        assertTrue(transsionIntents.none { it.action == android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS })
+    }
+
+    @Test
+    fun liveWallpaperRotationLogic_checksDueTimeDelayAndPoolWrap() {
+        val now = 10_000_000L
+        assertFalse(
+            com.example.platform.livewallpaper.LiveWallpaperRotationLogic.isRotationDue(
+                enabled = false,
+                mode = com.example.domain.model.LiveWallpaperMode.PARALLAX_IMAGE,
+                intervalMinutes = 60L,
+                lastRotatedAtMs = 0L,
+                nowMs = now,
+            ),
+        )
+        assertFalse(
+            com.example.platform.livewallpaper.LiveWallpaperRotationLogic.isRotationDue(
+                enabled = true,
+                mode = com.example.domain.model.LiveWallpaperMode.VIDEO,
+                intervalMinutes = 60L,
+                lastRotatedAtMs = 0L,
+                nowMs = now,
+            ),
+        )
+        assertTrue(
+            com.example.platform.livewallpaper.LiveWallpaperRotationLogic.isRotationDue(
+                enabled = true,
+                mode = com.example.domain.model.LiveWallpaperMode.PARALLAX_IMAGE,
+                intervalMinutes = 60L,
+                lastRotatedAtMs = 0L,
+                nowMs = now,
+            ),
+        )
+        assertFalse(
+            com.example.platform.livewallpaper.LiveWallpaperRotationLogic.isRotationDue(
+                enabled = true,
+                mode = com.example.domain.model.LiveWallpaperMode.PARALLAX_IMAGE,
+                intervalMinutes = 60L,
+                lastRotatedAtMs = now - 30 * 60_000L,
+                nowMs = now,
+            ),
+        )
+        assertTrue(
+            com.example.platform.livewallpaper.LiveWallpaperRotationLogic.isRotationDue(
+                enabled = true,
+                mode = com.example.domain.model.LiveWallpaperMode.PARALLAX_IMAGE,
+                intervalMinutes = 60L,
+                lastRotatedAtMs = now - 60 * 60_000L,
+                nowMs = now,
+            ),
+        )
+        assertEquals(
+            30 * 60_000L,
+            com.example.platform.livewallpaper.LiveWallpaperRotationLogic.remainingDelayMs(
+                intervalMinutes = 60L,
+                lastRotatedAtMs = now - 30 * 60_000L,
+                nowMs = now,
+            ),
+        )
+        assertEquals(
+            "/b.jpg",
+            com.example.platform.livewallpaper.LiveWallpaperRotationLogic.selectNextPoolPath(
+                listOf("/a.jpg", "/b.jpg", "/c.jpg"),
+                "/a.jpg",
+            ),
+        )
+        assertEquals(
+            "/a.jpg",
+            com.example.platform.livewallpaper.LiveWallpaperRotationLogic.selectNextPoolPath(
+                listOf("/a.jpg", "/b.jpg", "/c.jpg"),
+                "/c.jpg",
+            ),
+        )
     }
 
     @Test

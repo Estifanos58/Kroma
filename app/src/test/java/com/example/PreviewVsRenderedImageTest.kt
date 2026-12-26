@@ -14,11 +14,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.io.FileOutputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PreviewVsRenderedImageTest {
 
     private fun buildFourQuadrantBitmap(width: Int = 800, height: Int = 400): Bitmap {
@@ -215,31 +217,69 @@ class PreviewVsRenderedImageTest {
     }
 
     @Test
-    fun renderExactCropBitmap_preserveOriginal_keepsFullImageAndAspectRatio() {
+    fun renderExactCropBitmap_preserveOriginal_rendersFullImageOnScreenSizedCanvasWithBorders() {
         val src = buildFourQuadrantBitmap(width = 800, height = 400)
-        val spec = WallpaperCropSpec(
+
+        // 1. BLACK border mode: 800x400 image fits inside 200x400 canvas at y=150..250
+        val blackSpec = WallpaperCropSpec(
             zoom = 1f,
             targetWidthPx = 200,
             targetHeightPx = 400,
             preserveOriginal = true,
+            borderMode = com.example.domain.policy.OriginalBorderMode.BLACK,
         )
-        val out = WallpaperApplyManager.renderExactCropBitmap(src, spec, maxDimension = 2560).getOrThrow()
-        assertEquals(800, out.width)
-        assertEquals(400, out.height)
-        assertEquals(Color.RED, out.getPixel(100, 100))
-        assertEquals(Color.GREEN, out.getPixel(700, 100))
-        assertEquals(Color.BLUE, out.getPixel(100, 300))
-        assertEquals(Color.YELLOW, out.getPixel(700, 300))
+        val blackOut = WallpaperApplyManager.renderExactCropBitmap(src, blackSpec, maxDimension = 2560).getOrThrow()
+        assertEquals(200, blackOut.width)
+        assertEquals(400, blackOut.height)
+        assertEquals(Color.BLACK, blackOut.getPixel(100, 20))
+        assertEquals(Color.BLACK, blackOut.getPixel(100, 380))
+        assertEquals(Color.RED, blackOut.getPixel(50, 175))
+        assertEquals(Color.GREEN, blackOut.getPixel(150, 175))
+        assertEquals(Color.BLUE, blackOut.getPixel(50, 225))
+        assertEquals(Color.YELLOW, blackOut.getPixel(150, 225))
+        blackOut.recycle()
 
-        // Downscales proportionally without cropping if exceeding maxDimension
-        val capped = WallpaperApplyManager.renderExactCropBitmap(src, spec, maxDimension = 400).getOrThrow()
-        assertEquals(400, capped.width)
+        // 2. COLOR border mode: solid opaque custom border color
+        val customBorder = 0xFF334455L
+        val colorSpec = blackSpec.copy(
+            borderMode = com.example.domain.policy.OriginalBorderMode.COLOR,
+            borderColorHex = customBorder,
+        )
+        val colorOut = WallpaperApplyManager.renderExactCropBitmap(src, colorSpec, maxDimension = 2560).getOrThrow()
+        assertEquals(200, colorOut.width)
+        assertEquals(400, colorOut.height)
+        assertEquals(customBorder.toInt(), colorOut.getPixel(100, 20))
+        assertEquals(customBorder.toInt(), colorOut.getPixel(100, 380))
+        assertEquals(Color.RED, colorOut.getPixel(50, 175))
+        assertEquals(Color.YELLOW, colorOut.getPixel(150, 225))
+        colorOut.recycle()
+
+        // 3. BLUR border mode: non-black blurred border + crisp uncropped center
+        val blurSpec = blackSpec.copy(borderMode = com.example.domain.policy.OriginalBorderMode.BLUR)
+        val blurOut = WallpaperApplyManager.renderExactCropBitmap(src, blurSpec, maxDimension = 2560).getOrThrow()
+        assertEquals(200, blurOut.width)
+        assertEquals(400, blurOut.height)
+        val borderPx = blurOut.getPixel(100, 20)
+        assertTrue(
+            "Expected blurred non-black border pixel, got r=${Color.red(borderPx)} g=${Color.green(borderPx)} b=${Color.blue(borderPx)}",
+            Color.red(borderPx) + Color.green(borderPx) + Color.blue(borderPx) > 30,
+        )
+        assertEquals(Color.RED, blurOut.getPixel(50, 175))
+        assertEquals(Color.YELLOW, blurOut.getPixel(150, 225))
+        blurOut.recycle()
+
+        // 4. Downscales canvas proportionally if target exceeds maxDimension
+        val capped = WallpaperApplyManager.renderExactCropBitmap(src, blackSpec, maxDimension = 200).getOrThrow()
+        assertEquals(100, capped.width)
         assertEquals(200, capped.height)
-        assertEquals(Color.RED, capped.getPixel(50, 50))
-        assertEquals(Color.YELLOW, capped.getPixel(350, 150))
-
+        assertEquals(Color.BLACK, capped.getPixel(50, 10))
         capped.recycle()
-        if (out !== src) out.recycle()
+
+        // Source bitmap remains untouched and unrecycled
+        assertFalse(src.isRecycled)
+        assertEquals(800, src.width)
+        assertEquals(400, src.height)
+        assertEquals(Color.RED, src.getPixel(100, 100))
         src.recycle()
     }
 }

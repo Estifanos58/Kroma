@@ -94,7 +94,7 @@ internal fun MutedVideoPreview(
                 AsyncImage(
                     model = fallbackPoster,
                     contentDescription = "Video poster preview",
-                    contentScale = ContentScale.Crop,
+                    contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

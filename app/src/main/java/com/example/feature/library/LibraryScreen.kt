@@ -4,7 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -37,16 +36,16 @@ import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,6 +60,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,15 +76,10 @@ import com.example.ui.components.KromaAmbientBackdrop
 import com.example.ui.components.KromaArtworkImage
 import com.example.ui.components.WallpaperGridCard
 import com.example.ui.components.rememberResolvedArtworkModel
-import androidx.compose.foundation.background
 
-private val LibraryRowShape = RoundedCornerShape(20.dp)
-private val LibraryRowBorder = BorderStroke(0.65.dp, Color.White.copy(alpha = 0.10f))
-private val HistoryRowShape = RoundedCornerShape(16.dp)
-private val HistoryRowBorder = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.08f))
-private val RowThumbShape14 = RoundedCornerShape(14.dp)
-private val RowThumbShape12 = RoundedCornerShape(12.dp)
-private val RowThumbShape10 = RoundedCornerShape(10.dp)
+private val RowThumbShape = RoundedCornerShape(10.dp)
+private val CollectionThumbShape = RoundedCornerShape(12.dp)
+private val SubtleDividerColor = Color.White.copy(alpha = 0.06f)
 
 @Composable
 fun LibraryScreen(
@@ -132,28 +127,22 @@ fun LibraryScreen(
 
     KromaAmbientBackdrop(modifier = modifier, enabled = showAmbientBackdrop) {
         Column(modifier = Modifier.fillMaxSize()) {
+            // Minimal header keeping existing primary/onBackground colors
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 10.dp),
+                    .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
-                    Text(
-                        text = "Library",
-                        style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Text(
-                        text = "Private & offline · No account required",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
+                Text(
+                    text = "Library",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(
@@ -164,246 +153,347 @@ fun LibraryScreen(
                             imageVector = Icons.Rounded.AutoMode,
                             contentDescription = "Open Auto-Rotation",
                             tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(21.dp),
                         )
                     }
-                    Button(
-                        onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
-                        shape = RoundedCornerShape(999.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                        modifier = Modifier.height(48.dp).testTag("library_import_button"),
+                    Box(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                            }
+                            .testTag("library_import_button"),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Import", style = MaterialTheme.typography.labelLarge)
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = "Import",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                            }
+                        }
                     }
                 }
             }
 
+            // Borderless quiet tab bar with subtle primary indicator (keeps 48dp touch targets)
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 itemsIndexed(tabs, key = { _, label -> label }, contentType = { _, _ -> "library_tab" }) { idx, label ->
                     val selected = tab == idx
-                    Surface(
+                    Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .height(48.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .clickable { tab = idx }
+                            .clickable(role = Role.Tab) { tab = idx }
                             .testTag("library_tab_$idx"),
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.85f)
-                        },
-                        border = BorderStroke(
-                            0.7.dp,
-                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.10f),
-                        ),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 16.dp)) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 11.dp),
+                        ) {
                             Text(
                                 text = label,
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                                 softWrap = false,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(if (selected) 18.dp else 0.dp)
+                                    .height(2.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    ),
                             )
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = SubtleDividerColor)
 
             subTabStateHolder.SaveableStateProvider(key = tab) {
                 when (tab) {
-                0 -> WallpaperGridTab(
-                    items = favorites,
-                    favoriteIds = favoriteIds,
-                    emptyTitle = "No favorites yet",
-                    emptySubtitle = "Tap the heart on any wallpaper to keep it here offline.",
-                    onClick = onWallpaperClick,
-                    onToggleFavorite = onToggleFavorite,
-                )
+                    0 -> WallpaperGridTab(
+                        items = favorites,
+                        favoriteIds = favoriteIds,
+                        emptyTitle = "No favorites yet",
+                        emptySubtitle = "Tap the heart on any wallpaper to keep it here offline.",
+                        onClick = onWallpaperClick,
+                        onToggleFavorite = onToggleFavorite,
+                    )
 
-                1 -> {
-                    if (localMedia.isEmpty()) {
-                        EmptyGalleryState(
-                            title = "No personal imports yet",
-                            subtitle = "Import photos or looping videos privately using Android Photo Picker.",
-                            actionLabel = "Import from device",
-                            onAction = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
-                        )
-                    } else {
-                        LazyColumn(
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            items(localMedia, key = { it.id }, contentType = { "local_media_row" }) { item ->
-                                val model = rememberResolvedArtworkModel(item.managedFilePath, item.sourceUri)
-                                Surface(
-                                    shape = LibraryRowShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-                                    border = LibraryRowBorder,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(LibraryRowShape)
-                                        .clickable { onWallpaperClick(item.toWallpaper()) },
-                                ) {
+                    1 -> {
+                        if (localMedia.isEmpty()) {
+                            EmptyGalleryState(
+                                title = "No personal imports yet",
+                                subtitle = "Import photos or looping videos privately using Android Photo Picker.",
+                                actionLabel = "Import from device",
+                                onAction = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                            )
+                        } else {
+                            LazyColumn(
+                                contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 112.dp),
+                            ) {
+                                itemsIndexed(localMedia, key = { _, it -> it.id }, contentType = { _, _ -> "local_media_row" }) { index, item ->
+                                    val model = rememberResolvedArtworkModel(item.managedFilePath, item.sourceUri)
                                     Row(
-                                        modifier = Modifier.padding(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { onWallpaperClick(item.toWallpaper()) }
+                                            .padding(vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         KromaArtworkImage(
                                             model = model,
                                             contentDescription = item.title,
                                             contentScale = ContentScale.Crop,
-                                            targetSizePx = 192,
-                                            modifier = Modifier.size(64.dp).clip(RowThumbShape14),
+                                            targetSizePx = 144,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(RowThumbShape),
                                         )
                                         Spacer(Modifier.width(12.dp))
                                         Column(Modifier.weight(1f)) {
-                                            Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             Text(
-                                                "${item.mediaType.name} · ${item.width}×${item.height} · ${formatBytes(item.sizeBytes)}",
-                                                style = MaterialTheme.typography.bodySmall,
+                                                text = item.title,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onBackground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${item.mediaType.name} · ${item.width}×${item.height} · ${formatBytes(item.sizeBytes)}",
+                                                style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                         IconButton(onClick = { showDeleteConfirm = item }) {
-                                            Icon(Icons.Rounded.Delete, contentDescription = "Remove managed copy", tint = MaterialTheme.colorScheme.error)
+                                            Icon(
+                                                Icons.Rounded.Delete,
+                                                contentDescription = "Remove managed copy",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(19.dp),
+                                            )
                                         }
+                                    }
+                                    if (index < localMedia.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = SubtleDividerColor,
+                                            modifier = Modifier.padding(start = 60.dp, end = 8.dp),
+                                        )
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                2 -> {
-                    if (downloads.isEmpty()) {
-                        EmptyGalleryState(
-                            title = "No downloads yet",
-                            subtitle = "Download rights-verified images or videos from Explore for offline viewing and auto-rotation.",
-                        )
-                    } else {
-                        LazyColumn(
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            items(downloads, key = { it.id }, contentType = { "download_row" }) { dl ->
-                                Surface(
-                                    shape = LibraryRowShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-                                    border = LibraryRowBorder,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    2 -> {
+                        if (downloads.isEmpty()) {
+                            EmptyGalleryState(
+                                title = "No downloads yet",
+                                subtitle = "Download rights-verified images or videos from Explore for offline viewing and auto-rotation.",
+                            )
+                        } else {
+                            LazyColumn(
+                                contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 112.dp),
+                            ) {
+                                itemsIndexed(downloads, key = { _, it -> it.id }, contentType = { _, _ -> "download_row" }) { index, dl ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
                                         KromaArtworkImage(
                                             model = dl.thumbnailUri,
                                             contentDescription = dl.title,
                                             contentScale = ContentScale.Crop,
-                                            targetSizePx = 168,
-                                            modifier = Modifier.size(56.dp).clip(RowThumbShape12),
+                                            targetSizePx = 144,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(RowThumbShape),
                                         )
                                         Spacer(Modifier.width(12.dp))
                                         Column(Modifier.weight(1f)) {
-                                            Text(dl.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             Text(
-                                                "${dl.state.name} · ${formatBytes(dl.downloadedBytes)}",
-                                                style = MaterialTheme.typography.bodySmall,
+                                                text = dl.title,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onBackground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${dl.state.name} · ${formatBytes(dl.downloadedBytes)}",
+                                                style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                             if (dl.state.name == "DOWNLOADING") {
                                                 Spacer(Modifier.height(4.dp))
-                                                LinearProgressIndicator(progress = { dl.progress / 100f }, modifier = Modifier.fillMaxWidth())
+                                                LinearProgressIndicator(
+                                                    progress = { dl.progress / 100f },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
                                             }
                                         }
                                         IconButton(onClick = { onRemoveDownload(dl) }) {
-                                            Icon(Icons.Rounded.Delete, contentDescription = "Delete download")
+                                            Icon(
+                                                Icons.Rounded.Delete,
+                                                contentDescription = "Delete download",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(19.dp),
+                                            )
                                         }
+                                    }
+                                    if (index < downloads.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = SubtleDividerColor,
+                                            modifier = Modifier.padding(start = 60.dp, end = 8.dp),
+                                        )
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                3 -> {
-                    LazyColumn(
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        item(key = "col_create_button", contentType = "action") {
-                            Button(
-                                onClick = { showCreateColDialog = true },
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("create_collection_button"),
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("New Private Album")
-                            }
-                        }
-                        item(key = "col_backup_actions", contentType = "action") {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                OutlinedButton(
-                                    onClick = { backupExportLauncher.launch("kroma_collections_backup.json") },
-                                    shape = RoundedCornerShape(999.dp),
-                                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
-                                    modifier = Modifier.weight(1f).height(48.dp).testTag("export_backup_button"),
-                                ) {
-                                    Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Backup JSON")
-                                }
-                                OutlinedButton(
-                                    onClick = { backupRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
-                                    shape = RoundedCornerShape(999.dp),
-                                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
-                                    modifier = Modifier.weight(1f).height(48.dp).testTag("restore_backup_button"),
-                                ) {
-                                    Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Restore JSON")
-                                }
-                            }
-                        }
-                        item(key = "col_backup_note", contentType = "note") {
-                            Text(
-                                text = "Metadata-only backup: exports album names, item order, and favorites. Image/video files stay on device and are not embedded.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 4.dp),
-                            )
-                        }
-                        if (collections.isEmpty()) {
-                            item(key = "col_empty_state", contentType = "empty_state") {
-                                EmptyGalleryState(
-                                    title = "No private collections",
-                                    subtitle = "Organize wallpapers into albums. Restoring a metadata-only JSON backup merges existing data safely and skips missing media references.",
-                                )
-                            }
-                        } else {
-                            items(collections, key = { it.id }, contentType = { "collection_row" }) { col ->
-                                Surface(
-                                    shape = LibraryRowShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-                                    border = LibraryRowBorder,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(LibraryRowShape)
-                                        .clickable { onOpenCollection(col) }
-                                        .testTag("collection_card_${col.id}"),
+                    3 -> {
+                        LazyColumn(
+                            contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 112.dp),
+                        ) {
+                            // Compact single-row actions: New Album + Backup & Restore icon buttons
+                            item(key = "col_actions_row", contentType = "action") {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(12.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable { showCreateColDialog = true }
+                                                .testTag("create_collection_button"),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(36.dp),
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.Center,
+                                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Add,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                    Spacer(Modifier.width(5.dp))
+                                                    Text(
+                                                        text = "New Album",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        color = MaterialTheme.colorScheme.onPrimary,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { backupExportLauncher.launch("kroma_collections_backup.json") },
+                                            modifier = Modifier.testTag("export_backup_button"),
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.FileDownload,
+                                                contentDescription = "Backup collections as JSON",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { backupRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
+                                            modifier = Modifier.testTag("restore_backup_button"),
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.FileUpload,
+                                                contentDescription = "Restore collections from JSON",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "JSON backup saves albums & order only; media stays on device.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(start = 4.dp, end = 8.dp, bottom = 6.dp),
+                                    )
+                                }
+                            }
+
+                            if (collections.isEmpty()) {
+                                item(key = "col_empty_state", contentType = "empty_state") {
+                                    EmptyGalleryState(
+                                        title = "No private collections",
+                                        subtitle = "Organize wallpapers into albums. Restoring a JSON backup merges safely without touching media files.",
+                                    )
+                                }
+                            } else {
+                                itemsIndexed(collections, key = { _, it -> it.id }, contentType = { _, _ -> "collection_row" }) { index, col ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { onOpenCollection(col) }
+                                            .padding(vertical = 8.dp)
+                                            .testTag("collection_card_${col.id}"),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         if (!col.coverUri.isNullOrBlank()) {
@@ -411,16 +501,16 @@ fun LibraryScreen(
                                                 model = col.coverUri,
                                                 contentDescription = col.name,
                                                 contentScale = ContentScale.Crop,
-                                                targetSizePx = 168,
+                                                targetSizePx = 144,
                                                 modifier = Modifier
-                                                    .size(56.dp)
-                                                    .clip(RowThumbShape14),
+                                                    .size(48.dp)
+                                                    .clip(CollectionThumbShape),
                                             )
                                         } else {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(56.dp)
-                                                    .clip(RowThumbShape14)
+                                                    .size(48.dp)
+                                                    .clip(CollectionThumbShape)
                                                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                                                 contentAlignment = Alignment.Center,
                                             ) {
@@ -428,6 +518,7 @@ fun LibraryScreen(
                                                     imageVector = Icons.Rounded.CollectionsBookmark,
                                                     contentDescription = null,
                                                     tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(20.dp),
                                                 )
                                             }
                                         }
@@ -435,21 +526,21 @@ fun LibraryScreen(
                                         Column(Modifier.weight(1f)) {
                                             Text(
                                                 text = col.name,
-                                                style = MaterialTheme.typography.titleMedium,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onBackground,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
+                                            val meta = buildString {
+                                                append("${col.itemCount} item${if (col.itemCount == 1) "" else "s"}")
+                                                if (col.description.isNotBlank()) append(" · ${col.description}")
+                                            }
                                             Text(
-                                                text = "${col.itemCount} item${if (col.itemCount == 1) "" else "s"} · ${col.description.ifBlank { "Private album" }}",
-                                                style = MaterialTheme.typography.bodySmall,
+                                                text = meta,
+                                                style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = if (col.itemCount > 0) "Tap to view, set, or rotate" else "Tap to add images",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
                                             )
                                         }
                                         IconButton(
@@ -460,6 +551,7 @@ fun LibraryScreen(
                                                 imageVector = Icons.Rounded.AutoMode,
                                                 contentDescription = "Configure rotation for ${col.name}",
                                                 tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(19.dp),
                                             )
                                         }
                                         IconButton(
@@ -469,47 +561,89 @@ fun LibraryScreen(
                                             Icon(
                                                 imageVector = Icons.Rounded.Delete,
                                                 contentDescription = "Delete collection",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(19.dp),
                                             )
                                         }
+                                    }
+                                    if (index < collections.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = SubtleDividerColor,
+                                            modifier = Modifier.padding(start = 60.dp, end = 8.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    4 -> {
+                        LazyColumn(
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
+                        ) {
+                            item(key = "history_applied_header", contentType = "section_header") {
+                                Text(
+                                    text = "Recently Applied",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(bottom = 6.dp),
+                                )
+                            }
+                            if (recentlyApplied.isEmpty()) {
+                                item(key = "history_applied_empty", contentType = "empty_note") {
+                                    Text(
+                                        text = "Wallpapers you apply will appear here.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(bottom = 16.dp),
+                                    )
+                                }
+                            } else {
+                                val appliedSlice = recentlyApplied.take(10)
+                                itemsIndexed(appliedSlice, key = { _, it -> "app_${it.id}" }, contentType = { _, _ -> "history_row" }) { idx, wp ->
+                                    HistoryRow(wp) { onWallpaperClick(wp) }
+                                    if (idx < appliedSlice.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = SubtleDividerColor,
+                                            modifier = Modifier.padding(start = 56.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            item(key = "history_viewed_header", contentType = "section_header") {
+                                Text(
+                                    text = "Recently Viewed",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 18.dp, bottom = 6.dp),
+                                )
+                            }
+                            if (recentlyViewed.isEmpty()) {
+                                item(key = "history_viewed_empty", contentType = "empty_note") {
+                                    Text(
+                                        text = "Browsed wallpapers appear here for quick offline lookup.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            } else {
+                                val viewedSlice = recentlyViewed.take(15)
+                                itemsIndexed(viewedSlice, key = { _, it -> "view_${it.id}" }, contentType = { _, _ -> "history_row" }) { idx, wp ->
+                                    HistoryRow(wp) { onWallpaperClick(wp) }
+                                    if (idx < viewedSlice.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = SubtleDividerColor,
+                                            modifier = Modifier.padding(start = 56.dp),
+                                        )
                                     }
                                 }
                             }
                         }
                     }
                 }
-
-                4 -> {
-                    LazyColumn(
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        item(key = "history_applied_header", contentType = "section_header") {
-                            Text("Recently Applied", style = MaterialTheme.typography.titleMedium)
-                        }
-                        if (recentlyApplied.isEmpty()) {
-                            item(key = "history_applied_empty", contentType = "empty_note") {
-                                Text("Wallpapers you apply will appear here.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        } else {
-                            items(recentlyApplied.take(10), key = { "app_${it.id}" }, contentType = { "history_row" }) { wp ->
-                                HistoryRow(wp) { onWallpaperClick(wp) }
-                            }
-                        }
-                        item(key = "history_viewed_header", contentType = "section_header") {
-                            Text("Recently Viewed", style = MaterialTheme.typography.titleMedium)
-                        }
-                        if (recentlyViewed.isEmpty()) {
-                            item(key = "history_viewed_empty", contentType = "empty_note") {
-                                Text("Browsed wallpapers appear here for quick offline lookup.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        } else {
-                            items(recentlyViewed.take(15), key = { "view_${it.id}" }, contentType = { "history_row" }) { wp ->
-                                HistoryRow(wp) { onWallpaperClick(wp) }
-                            }
-                        }
-                    }
-                }
-            }
             }
         }
     }
@@ -568,10 +702,10 @@ private fun WallpaperGridTab(
             items.filterTo(mutableListOf()) { RotationLogic.isAmoledCandidate(it) }.mapTo(HashSet()) { it.id }
         }
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(160.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            columns = GridCells.Adaptive(148.dp),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 112.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(items, key = { it.id }, contentType = { "wallpaper_card" }) { wp ->
                 WallpaperGridCard(
@@ -590,28 +724,39 @@ private fun WallpaperGridTab(
 @Composable
 private fun HistoryRow(wp: Wallpaper, onClick: () -> Unit) {
     val model = rememberResolvedArtworkModel(wp.localFilePath, wp.thumbnailUri)
-    Surface(
-        shape = HistoryRowShape,
-        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-        border = HistoryRowBorder,
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(HistoryRowShape)
-            .clickable(onClick = onClick),
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            KromaArtworkImage(
-                model = model,
-                contentDescription = wp.title,
-                contentScale = ContentScale.Crop,
-                targetSizePx = 160,
-                modifier = Modifier.size(50.dp).clip(RowThumbShape10),
+        KromaArtworkImage(
+            model = model,
+            contentDescription = wp.title,
+            contentScale = ContentScale.Crop,
+            targetSizePx = 132,
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RowThumbShape),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = wp.title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(wp.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${wp.providerId} · ${wp.license.licenseName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            Text(
+                text = "${wp.providerId} · ${wp.license.licenseName}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

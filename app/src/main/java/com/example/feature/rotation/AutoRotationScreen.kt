@@ -117,6 +117,9 @@ fun AutoRotationScreen(
     onSetPrefetchWifiCharging: (Boolean) -> Unit = {},
     appliedHistory: List<AppliedHistoryEntry> = emptyList(),
     onUndoSlot: (Int) -> Unit = {},
+    liveAutoRotateEnabled: Boolean = false,
+    liveAutoRotateIntervalMinutes: Long = 60L,
+    onSetLiveAutoRotate: (Boolean, Long) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onBack)
@@ -843,6 +846,15 @@ fun AutoRotationScreen(
                     activeSlotLabel = activeSlotShort,
                     canUndo = slotHistoryCount >= 2,
                     onUndo = { onUndoSlot(activeSlotId) },
+                )
+            }
+
+            // Live Wallpaper Rotation (Reliable Mode)
+            item(key = "auto_rotation_live_mode", contentType = "live_rotation_card") {
+                LiveWallpaperRotationCard(
+                    enabled = liveAutoRotateEnabled,
+                    intervalMinutes = liveAutoRotateIntervalMinutes,
+                    onSetEnabledAndInterval = onSetLiveAutoRotate,
                 )
             }
 

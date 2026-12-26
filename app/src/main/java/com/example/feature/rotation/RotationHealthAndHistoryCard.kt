@@ -1,9 +1,5 @@
 package com.example.feature.rotation
 
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,7 +28,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -205,7 +203,20 @@ fun BatteryHealthCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val health = remember(context) { RotationTriggerEvaluator.evaluateBatteryHealth(context) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var health by androidx.compose.runtime.remember(context) {
+        androidx.compose.runtime.mutableStateOf(RotationTriggerEvaluator.evaluateBatteryHealth(context))
+    }
+
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, context) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                health = RotationTriggerEvaluator.evaluateBatteryHealth(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     KromaGlassCard(modifier = modifier.testTag("battery_health_card")) {
         Row(
@@ -213,7 +224,7 @@ fun BatteryHealthCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
-                imageVector = if (health.isIgnoringBatteryOptimizations) {
+                imageVector = if (health.isIgnoringBatteryOptimizations && !health.isAggressiveOem) {
                     Icons.Rounded.CheckCircle
                 } else {
                     Icons.Rounded.WarningAmber
@@ -227,7 +238,7 @@ fun BatteryHealthCard(
                 modifier = Modifier.size(18.dp),
             )
             Text(
-                text = "Background Reliability (${health.manufacturer})",
+                text = "Background Reliability (${health.oemDisplayName})",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -237,25 +248,21 @@ fun BatteryHealthCard(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (!health.isIgnoringBatteryOptimizations) {
+        if (health.steps.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                health.steps.forEachIndexed { idx, step ->
+                    Text(
+                        text = "${idx + 1}. $step",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        if (!health.isIgnoringBatteryOptimizations || health.isAggressiveOem) {
             OutlinedButton(
                 onClick = {
-                    val launched = runCatching {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                            context.startActivity(intent)
-                        } else {
-                            false
-                        }
-                    }.isSuccess
-                    if (!launched) {
-                        runCatching {
-                            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                data = Uri.fromParts("package", context.packageName, null)
-                            }
-                            context.startActivity(fallback)
-                        }
-                    }
+                    RotationTriggerEvaluator.launchBatterySettings(context)
                 },
                 shape = RoundedCornerShape(999.dp),
                 border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
@@ -266,8 +273,111 @@ fun BatteryHealthCard(
             ) {
                 Icon(Icons.Rounded.BatterySaver, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Open Battery Optimization Settings")
+                Text(
+                    if (RotationTriggerEvaluator.isTranssionOem(health.manufacturer, health.brand)) {
+                        "Open Auto-start / Battery Settings"
+                    } else {
+                        "Open Battery Optimization Settings"
+                    },
+                )
+            }
+            if (!health.isIgnoringBatteryOptimizations || RotationTriggerEvaluator.isTranssionOem(health.manufacturer, health.brand)) {
+                OutlinedButton(
+                    onClick = {
+                        RotationTriggerEvaluator.launchBatterySettings(context, preferAppDetails = true)
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("battery_health_app_info_button"),
+                ) {
+                    Text("Open Kroma App Info")
+                }
             }
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun LiveWallpaperRotationCard(
+    enabled: Boolean,
+    intervalMinutes: Long,
+    onSetEnabledAndInterval: (Boolean, Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val intervals = remember {
+        listOf(
+            30L to "30m",
+            60L to "1h",
+            180L to "3h",
+            360L to "6h",
+            1440L to "Daily",
+        )
+    }
+    KromaGlassCard(modifier = modifier.testTag("live_wallpaper_rotation_card")) {
+        Text(
+            text = "Live Wallpaper Rotation (Reliable Mode)",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Text(
+            text = "Rotates directly when your home screen becomes visible—more reliable than background jobs on Tecno, Infinix, itel, and aggressive battery savers.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        RotationSwitchRow(
+            title = "Rotate inside Kroma Live Wallpaper",
+            subtitle = "Uses your Home playlist (or all offline images) with smooth crossfade",
+            checked = enabled,
+            testTag = "live_rotation_enable_switch",
+            onChange = { onSetEnabledAndInterval(it, intervalMinutes) },
+        )
+        if (enabled) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                intervals.forEach { (mins, label) ->
+                    FilterChip(
+                        selected = intervalMinutes == mins,
+                        onClick = { onSetEnabledAndInterval(true, mins) },
+                        label = { Text(label) },
+                        shape = RoundedCornerShape(999.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                            selectedLabelColor = MaterialTheme.colorScheme.primary,
+                        ),
+                        modifier = Modifier.testTag("live_rotation_interval_$mins"),
+                    )
+                }
+            }
+        }
+        OutlinedButton(
+            onClick = {
+                runCatching {
+                    val intent = android.content.Intent(android.app.WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
+                        putExtra(
+                            android.app.WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                            android.content.ComponentName(
+                                context,
+                                com.example.platform.livewallpaper.KromaLiveWallpaperService::class.java,
+                            ),
+                        )
+                    }
+                    context.startActivity(intent)
+                }
+            },
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("live_rotation_picker_button"),
+        ) {
+            Text("Set Kroma Live Wallpaper")
+        }
+    }
+}
+
+

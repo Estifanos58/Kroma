@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,6 +39,9 @@ import com.example.platform.media.WallpaperPalette
 
 /**
  * Realistic Home / Lock screen phone chrome overlay for WYSIWYG wallpaper preview.
+ * Pass [compactFrame] = true when displayed inside [com.example.feature.detail.RealisticPhoneFrame]
+ * so clocks, icons, search bar, and shortcuts scale proportionally around the punch-hole cutout
+ * without applying outer system status-bar insets.
  */
 @Composable
 fun HomeLockFrameOverlay(
@@ -45,6 +49,7 @@ fun HomeLockFrameOverlay(
     modifier: Modifier = Modifier,
     showStatusBar: Boolean = true,
     palette: WallpaperPalette? = null,
+    compactFrame: Boolean = false,
 ) {
     val primaryTint = palette?.let { Color(it.primaryArgb) }
     val secondaryTint = palette?.let { Color(it.secondaryArgb) }
@@ -52,26 +57,50 @@ fun HomeLockFrameOverlay(
     val containerTint = palette?.let { Color(it.containerArgb) }
     val onContainerTint = palette?.let { Color(it.onContainerArgb) }
 
+    val statusMod = if (compactFrame) Modifier else Modifier.statusBarsPadding()
+
     Box(modifier = modifier.fillMaxSize()) {
-        // Subtle simulated status bar
+        // Simulated status bar arranged neatly on both sides of the punch-hole camera
         if (showStatusBar) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 22.dp, vertical = 6.dp),
+                    .then(statusMod)
+                    .padding(
+                        horizontal = if (compactFrame) 14.dp else 22.dp,
+                        vertical = if (compactFrame) 6.dp else 6.dp,
+                    ),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = "09:41",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color.White.copy(alpha = 0.9f),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = if (compactFrame) 9.sp else 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = Color.White.copy(alpha = 0.92f),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.9f)))
-                    Box(modifier = Modifier.size(width = 16.dp, height = 8.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.85f)))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(if (compactFrame) 3.dp else 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(if (compactFrame) 4.dp else 6.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.9f)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(
+                                width = if (compactFrame) 11.dp else 16.dp,
+                                height = if (compactFrame) 5.dp else 8.dp,
+                            )
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color.White.copy(alpha = 0.85f)),
+                    )
                 }
             }
         }
@@ -80,48 +109,56 @@ fun HomeLockFrameOverlay(
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 54.dp),
+                    .then(statusMod)
+                    .padding(top = if (compactFrame) 30.dp else 54.dp)
+                    .testTag("preview_overlay_lock"),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Lock,
                     contentDescription = null,
                     tint = Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(if (compactFrame) 11.dp else 18.dp),
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(if (compactFrame) 3.dp else 6.dp))
                 Text(
-                    text = "Monday, Dec 21",
-                    style = MaterialTheme.typography.titleMedium,
+                    text = "Mon, Dec 21",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = if (compactFrame) 9.sp else 16.sp,
+                    ),
                     color = Color.White.copy(alpha = 0.9f),
                 )
                 Text(
                     text = "09:41",
                     style = MaterialTheme.typography.displayLarge.copy(
-                        fontSize = 72.sp,
-                        lineHeight = 76.sp,
+                        fontSize = if (compactFrame) 38.sp else 72.sp,
+                        lineHeight = if (compactFrame) 40.sp else 76.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = (-2).sp,
+                        letterSpacing = if (compactFrame) (-1).sp else (-2).sp,
                     ),
                     color = primaryTint ?: Color.White,
                 )
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(if (compactFrame) 6.dp else 14.dp))
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = (containerTint ?: Color.Black).copy(alpha = 0.44f),
                     border = BorderStroke(0.6.dp, (primaryTint ?: Color.White).copy(alpha = 0.28f)),
                 ) {
                     Text(
-                        text = if (palette != null) "Material You · ${palette.primaryHex}" else "Kroma · Exact screen fit preview",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = if (palette != null) "Material You · ${palette.primaryHex}" else "Exact screen fit",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = if (compactFrame) 8.sp else 11.sp,
+                        ),
                         color = (onContainerTint ?: Color.White).copy(alpha = 0.94f),
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(
+                            horizontal = if (compactFrame) 8.dp else 14.dp,
+                            vertical = if (compactFrame) 4.dp else 8.dp,
+                        ),
                     )
                 }
                 if (palette != null) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    PaletteSwatchStrip(palette = palette)
+                    Spacer(modifier = Modifier.height(if (compactFrame) 5.dp else 10.dp))
+                    PaletteSwatchStrip(palette = palette, compact = compactFrame)
                 }
             }
             // Simulated lock-screen quick shortcuts
@@ -129,57 +166,77 @@ fun HomeLockFrameOverlay(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = 28.dp, vertical = 22.dp),
+                    .padding(
+                        horizontal = if (compactFrame) 14.dp else 28.dp,
+                        vertical = if (compactFrame) 14.dp else 22.dp,
+                    ),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val btnSize = if (compactFrame) 26.dp else 44.dp
+                val iconSize = if (compactFrame) 12.dp else 18.dp
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(btnSize)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.42f))
-                        .border(0.6.dp, Color.White.copy(alpha = 0.22f), CircleShape),
+                        .background(Color.Black.copy(alpha = 0.48f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.26f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.FlashlightOn, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.FlashlightOn, contentDescription = null, tint = Color.White, modifier = Modifier.size(iconSize))
                 }
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(btnSize)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.42f))
-                        .border(0.6.dp, Color.White.copy(alpha = 0.22f), CircleShape),
+                        .background(Color.Black.copy(alpha = 0.48f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.26f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = Color.White, modifier = Modifier.size(iconSize))
                 }
             }
         } else {
-            // Realistic Home screen search pill + app grid + dock
+            // Realistic Home screen clock + app grid + search pill + dock
+            val padH = if (compactFrame) 12.dp else 20.dp
+            val iconTile = if (compactFrame) 24.dp else 46.dp
+            val iconRadius = if (compactFrame) 7.dp else 14.dp
+            val dockTile = if (compactFrame) 25.dp else 48.dp
+
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(top = 48.dp, start = 20.dp, end = 20.dp),
+                    .then(statusMod)
+                    .padding(
+                        top = if (compactFrame) 28.dp else 48.dp,
+                        start = padH,
+                        end = padH,
+                    )
+                    .testTag("preview_overlay_home"),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compactFrame) 8.dp else 18.dp),
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = "09:41",
-                        style = MaterialTheme.typography.displayMedium.copy(fontSize = 42.sp, lineHeight = 44.sp),
+                        style = MaterialTheme.typography.displayMedium.copy(
+                            fontSize = if (compactFrame) 24.sp else 42.sp,
+                            lineHeight = if (compactFrame) 26.sp else 44.sp,
+                        ),
                         color = (primaryTint ?: Color.White).copy(alpha = 0.96f),
                     )
                     Text(
                         text = "Mon, Dec 21 · 21°",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = if (compactFrame) 8.sp else 12.sp,
+                        ),
                         color = (onContainerTint ?: Color.White).copy(alpha = 0.85f),
                     )
                 }
                 if (palette != null) {
-                    PaletteSwatchStrip(palette = palette)
-                } else {
+                    PaletteSwatchStrip(palette = palette, compact = compactFrame)
+                } else if (!compactFrame) {
                     Spacer(modifier = Modifier.height(6.dp))
                 }
                 // Simulated app row
@@ -196,16 +253,20 @@ fun HomeLockFrameOverlay(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(
                                 modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background((containerTint ?: iconTint).copy(alpha = if (palette != null) 0.72f else 0.20f))
-                                    .border(0.8.dp, iconTint.copy(alpha = if (palette != null) 0.65f else 0.24f), RoundedCornerShape(14.dp)),
+                                    .size(iconTile)
+                                    .clip(RoundedCornerShape(iconRadius))
+                                    .background((containerTint ?: iconTint).copy(alpha = if (palette != null) 0.74f else 0.22f))
+                                    .border(
+                                        0.7.dp,
+                                        iconTint.copy(alpha = if (palette != null) 0.65f else 0.28f),
+                                        RoundedCornerShape(iconRadius),
+                                    ),
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
+                            Spacer(modifier = Modifier.height(if (compactFrame) 2.dp else 4.dp))
                             Box(
                                 modifier = Modifier
-                                    .width(34.dp)
-                                    .height(5.dp)
+                                    .width(if (compactFrame) 18.dp else 34.dp)
+                                    .height(if (compactFrame) 3.dp else 5.dp)
                                     .clip(RoundedCornerShape(99.dp))
                                     .background((onContainerTint ?: Color.White).copy(alpha = 0.35f)),
                             )
@@ -218,31 +279,41 @@ fun HomeLockFrameOverlay(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                    .padding(
+                        start = padH,
+                        end = padH,
+                        bottom = if (compactFrame) 14.dp else 18.dp,
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compactFrame) 7.dp else 14.dp),
             ) {
                 // Search pill
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp)
+                        .height(if (compactFrame) 22.dp else 42.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background((containerTint ?: Color.Black).copy(alpha = if (palette != null) 0.78f else 0.34f))
-                        .border(0.8.dp, (primaryTint ?: Color.White).copy(alpha = if (palette != null) 0.45f else 0.20f), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 16.dp),
+                        .background((containerTint ?: Color.Black).copy(alpha = if (palette != null) 0.78f else 0.38f))
+                        .border(
+                            0.7.dp,
+                            (primaryTint ?: Color.White).copy(alpha = if (palette != null) 0.45f else 0.22f),
+                            RoundedCornerShape(999.dp),
+                        )
+                        .padding(horizontal = if (compactFrame) 8.dp else 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
                         Icons.Rounded.Search,
                         contentDescription = null,
                         tint = (primaryTint ?: Color.White).copy(alpha = 0.88f),
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(if (compactFrame) 10.dp else 16.dp),
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(if (compactFrame) 4.dp else 8.dp))
                     Text(
                         "Search",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = if (compactFrame) 8.sp else 12.sp,
+                        ),
                         color = (onContainerTint ?: Color.White).copy(alpha = 0.80f),
                     )
                 }
@@ -259,10 +330,14 @@ fun HomeLockFrameOverlay(
                         } ?: Color.White
                         Box(
                             modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(15.dp))
-                                .background((containerTint ?: dockTint).copy(alpha = if (palette != null) 0.78f else 0.24f))
-                                .border(0.8.dp, dockTint.copy(alpha = if (palette != null) 0.65f else 0.26f), RoundedCornerShape(15.dp)),
+                                .size(dockTile)
+                                .clip(RoundedCornerShape(iconRadius))
+                                .background((containerTint ?: dockTint).copy(alpha = if (palette != null) 0.78f else 0.26f))
+                                .border(
+                                    0.7.dp,
+                                    dockTint.copy(alpha = if (palette != null) 0.65f else 0.30f),
+                                    RoundedCornerShape(iconRadius),
+                                ),
                         )
                     }
                 }
@@ -272,15 +347,18 @@ fun HomeLockFrameOverlay(
 }
 
 @Composable
-private fun PaletteSwatchStrip(palette: WallpaperPalette) {
+private fun PaletteSwatchStrip(palette: WallpaperPalette, compact: Boolean = false) {
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = Color.Black.copy(alpha = 0.48f),
+        color = Color.Black.copy(alpha = 0.50f),
         border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.16f)),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(
+                horizontal = if (compact) 6.dp else 10.dp,
+                vertical = if (compact) 3.dp else 6.dp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             listOf(
@@ -291,7 +369,7 @@ private fun PaletteSwatchStrip(palette: WallpaperPalette) {
             ).forEach { argb ->
                 Box(
                     modifier = Modifier
-                        .size(14.dp)
+                        .size(if (compact) 8.dp else 14.dp)
                         .clip(CircleShape)
                         .background(Color(argb))
                         .border(0.5.dp, Color.White.copy(alpha = 0.35f), CircleShape),
@@ -300,4 +378,3 @@ private fun PaletteSwatchStrip(palette: WallpaperPalette) {
         }
     }
 }
-

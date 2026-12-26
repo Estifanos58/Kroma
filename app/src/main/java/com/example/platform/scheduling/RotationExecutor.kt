@@ -72,6 +72,11 @@ class RotationExecutor(private val deps: RotationDependencies) {
         val now = deps.nowMs()
         val currentHour = Calendar.getInstance(deps.timeZone).apply { timeInMillis = now }.get(Calendar.HOUR_OF_DAY)
 
+        val nextRunAt = schedule.nextApproximateRunAt
+        if (!ignoreScheduleWindow && nextRunAt != null && now < nextRunAt) {
+            return RotationExecutionOutcome.Skipped("Not due yet.")
+        }
+
         if (!ignoreScheduleWindow &&
             !RotationLogic.isWithinScheduleWindow(
                 hourOfDay = currentHour,
@@ -79,16 +84,6 @@ class RotationExecutor(private val deps: RotationDependencies) {
                 endHour = schedule.scheduleWindowEndHour,
             )
         ) {
-            val nextRun = RotationLogic.calculateNextRunAt(
-                nowMs = now,
-                interval = schedule.interval,
-                windowStartHour = schedule.scheduleWindowStartHour,
-                windowEndHour = schedule.scheduleWindowEndHour,
-                timeZone = deps.timeZone,
-            )
-            if (persistSchedule) {
-                deps.saveSchedule(schedule.copy(nextApproximateRunAt = nextRun))
-            }
             return RotationExecutionOutcome.Skipped("Outside active rotation window.")
         }
 
@@ -99,16 +94,6 @@ class RotationExecutor(private val deps: RotationDependencies) {
                 isSystemDarkMode = deps.isSystemDarkMode(),
             )
         ) {
-            val nextRun = RotationLogic.calculateNextRunAt(
-                nowMs = now,
-                interval = schedule.interval,
-                windowStartHour = schedule.scheduleWindowStartHour,
-                windowEndHour = schedule.scheduleWindowEndHour,
-                timeZone = deps.timeZone,
-            )
-            if (persistSchedule) {
-                deps.saveSchedule(schedule.copy(nextApproximateRunAt = nextRun))
-            }
             return RotationExecutionOutcome.Skipped("Waiting for ${settings.rotationTriggerMode.label.lowercase()} trigger.")
         }
 
@@ -129,15 +114,23 @@ class RotationExecutor(private val deps: RotationDependencies) {
         var fetchAttempted = false
         var fetchBlockedByNetwork = false
 
-        if (effectiveIds.isEmpty() && settings.rotationAutoFetchAmoled) {
+        val needsAmoledExpansion = (effectiveIds.isEmpty() || (amoledOnly && effectiveIds.size < 2)) &&
+            settings.rotationAutoFetchAmoled
+        if (needsAmoledExpansion) {
             val wifiOnly = schedule.wifiOnlyDownloads || settings.wifiOnlyDownloads
             if (deps.isNetworkAllowed(wifiOnly)) {
                 fetchAttempted = true
-                val exclude = (savedPlaylist?.excludedIds.orEmpty() + schedule.recentAppliedIds).toSet()
+                val exclude = (
+                    savedPlaylist?.excludedIds.orEmpty() +
+                        schedule.recentAppliedIds +
+                        effectiveIds
+                    ).toSet()
                 val fetched = runCatchingCancellable { deps.fetchAndDownloadAmoled(exclude) }.getOrNull()
                 if (fetched?.localFilePath != null && deps.fileExists(fetched.localFilePath)) {
-                    availableLocal += fetched
-                    effectiveIds = listOf(fetched.id)
+                    if (availableLocal.none { it.id == fetched.id }) {
+                        availableLocal += fetched
+                    }
+                    effectiveIds = (effectiveIds + fetched.id).distinct()
                     autoFetched = true
                 }
             } else {
@@ -151,6 +144,28 @@ class RotationExecutor(private val deps: RotationDependencies) {
                 fetchBlockedByNetwork -> RotationExecutionOutcome.Skipped("No local AMOLED wallpapers and Wi-Fi is unavailable.")
                 amoledOnly -> RotationExecutionOutcome.Skipped("No eligible local AMOLED wallpapers available.")
                 else -> RotationExecutionOutcome.Skipped("No eligible local wallpapers available.")
+            }
+        }
+
+        if (amoledOnly && effectiveIds.size == 1 && effectiveIds.first() == schedule.lastAppliedId) {
+            val nonAmoledCount = RotationLogic.buildEffectivePool(
+                playlist = savedPlaylist,
+                availableImages = availableLocal,
+                amoledOnly = false,
+            ).size
+            return when {
+                fetchAttempted -> RotationExecutionOutcome.RetryLater(
+                    "Only 1 local AMOLED wallpaper available and fetching another failed; will retry.",
+                )
+                fetchBlockedByNetwork -> RotationExecutionOutcome.Skipped(
+                    "Only 1 local AMOLED wallpaper available and Wi-Fi is unavailable to fetch more.",
+                )
+                nonAmoledCount >= 2 -> RotationExecutionOutcome.Skipped(
+                    "Only 1 AMOLED wallpaper available. Add another dark wallpaper or disable AMOLED-only to rotate all $nonAmoledCount images.",
+                )
+                else -> RotationExecutionOutcome.Skipped(
+                    "Only 1 local AMOLED wallpaper available; add or download more dark wallpapers to keep rotating.",
+                )
             }
         }
 
@@ -188,6 +203,7 @@ class RotationExecutor(private val deps: RotationDependencies) {
             amoledOnly = amoledOnly,
             now = now,
             autoFetched = autoFetched,
+            fetchAttempted = fetchAttempted,
             persistSchedule = persistSchedule,
             persistRotationProgress = persistRotationProgress,
             resetActiveTimerOnManualRun = resetActiveTimerOnManualRun,
@@ -306,6 +322,7 @@ class RotationExecutor(private val deps: RotationDependencies) {
         amoledOnly: Boolean,
         now: Long,
         autoFetched: Boolean,
+        fetchAttempted: Boolean,
         persistSchedule: Boolean,
         persistRotationProgress: Boolean,
         resetActiveTimerOnManualRun: Boolean,
@@ -357,7 +374,11 @@ class RotationExecutor(private val deps: RotationDependencies) {
                 deps.notifyApplied(settings, chosen.title)
                 deps.refreshWidget(chosen.title, filePath)
 
-                if (settings.rotationAutoFetchAmoled && amoledOnly && availableLocal.count { RotationLogic.isAmoledCandidate(it) } < 2) {
+                if (!fetchAttempted &&
+                    settings.rotationAutoFetchAmoled &&
+                    amoledOnly &&
+                    availableLocal.count { RotationLogic.isAmoledCandidate(it) } < 2
+                ) {
                     val wifiOnly = schedule.wifiOnlyDownloads || settings.wifiOnlyDownloads
                     if (deps.isNetworkAllowed(wifiOnly)) {
                         runCatchingCancellable {

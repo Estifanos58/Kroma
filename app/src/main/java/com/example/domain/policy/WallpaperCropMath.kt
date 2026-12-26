@@ -4,10 +4,22 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+enum class FitMode(val label: String) {
+    FIT("Fit"),
+    FILL("Fill"),
+    ADJUST("Adjust"),
+}
+
+enum class OriginalBorderMode(val label: String) {
+    BLUR("Blur"),
+    BLACK("Black"),
+    COLOR("Color"),
+}
+
 /**
  * Useful aspect presets for framing a wallpaper on phone screens.
- * [ORIGINAL] preserves the complete source image at its native aspect ratio and safe resolution
- * with zero cropping unless the user explicitly zooms in or chooses another preset.
+ * [ORIGINAL] renders the complete uncropped source image centered inside a screen-sized canvas
+ * with [OriginalBorderMode] borders so the launcher never crops or zooms it.
  * [EXACT_PHONE] matches the device's real display dimensions pixel-for-pixel.
  */
 enum class CropPreset(val label: String, val ratioWidthToHeight: Float?) {
@@ -26,19 +38,8 @@ enum class CropPreset(val label: String, val ratioWidthToHeight: Float?) {
     ): Pair<Int, Int> {
         val w = screenWidthPx.coerceAtLeast(1)
         val h = screenHeightPx.coerceAtLeast(1)
-        if (this == ORIGINAL) {
-            return if (sourceWidthPx > 0 && sourceHeightPx > 0) {
-                WallpaperCropMath.computeOriginalOutputDimensions(
-                    srcWidth = sourceWidthPx,
-                    srcHeight = sourceHeightPx,
-                    maxDimension = WallpaperCropMath.computeSafeMaxDimension(
-                        max(w, sourceWidthPx),
-                        max(h, sourceHeightPx),
-                    ),
-                )
-            } else {
-                w to h
-            }
+        if (this == ORIGINAL || this == EXACT_PHONE) {
+            return w to h
         }
         val targetRatio = ratioWidthToHeight ?: return w to h
         val isLandscape = w > h
@@ -52,6 +53,17 @@ enum class CropPreset(val label: String, val ratioWidthToHeight: Float?) {
         }
     }
 }
+
+/**
+ * Centered destination rectangle for placing a full uncropped source image onto a canvas.
+ * Shared identically by the Compose preview and [com.example.platform.wallpaper.WallpaperImageProcessor].
+ */
+data class FitPlacement(
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float,
+)
 
 /**
  * Immutable normalized crop parameters shared identically by the Compose WYSIWYG preview
@@ -74,6 +86,8 @@ data class WallpaperCropSpec(
     val dimAmount: Float = 0f,
     val blurAmount: Float = 0f,
     val preserveOriginal: Boolean = false,
+    val borderMode: OriginalBorderMode = OriginalBorderMode.BLUR,
+    val borderColorHex: Long = WallpaperCropMath.DEFAULT_BORDER_COLOR_HEX,
 ) {
     fun clamped(): WallpaperCropSpec = copy(
         zoom = zoom.coerceIn(1f, 4f),
@@ -83,6 +97,7 @@ data class WallpaperCropSpec(
         targetHeightPx = targetHeightPx.coerceAtLeast(1),
         dimAmount = dimAmount.coerceIn(0f, WallpaperCropMath.MAX_DIM_AMOUNT),
         blurAmount = blurAmount.coerceIn(0f, 1f),
+        borderColorHex = borderColorHex or 0xFF000000L,
     )
 
     val isUncroppedOriginal: Boolean
@@ -118,6 +133,9 @@ data class PreviewTransform(
 
 object WallpaperCropMath {
 
+    const val DEFAULT_BORDER_COLOR_HEX = 0xFF101520L
+    const val ORIGINAL_BLUR_SCRIM_ALPHA = 0.18f
+
     const val MIN_HIGH_RES_CAP = 2560
     const val MAX_HIGH_RES_CAP = 4096
     const val MAX_DIM_AMOUNT = 0.75f
@@ -148,6 +166,30 @@ object WallpaperCropMath {
     fun computeSafeMaxDimension(targetWidthPx: Int, targetHeightPx: Int): Int {
         val longest = max(targetWidthPx.coerceAtLeast(1), targetHeightPx.coerceAtLeast(1))
         return longest.coerceIn(MIN_HIGH_RES_CAP, MAX_HIGH_RES_CAP)
+    }
+
+    /**
+     * Computes centered destination bounds fitting the complete uncropped source image inside a
+     * canvas without clipping or distorting aspect ratio. Shared identically by preview and apply.
+     */
+    fun computeFitPlacement(
+        srcWidth: Float,
+        srcHeight: Float,
+        canvasWidth: Float,
+        canvasHeight: Float,
+    ): FitPlacement {
+        if (srcWidth <= 0f || srcHeight <= 0f || canvasWidth <= 0f || canvasHeight <= 0f) {
+            return FitPlacement(0f, 0f, canvasWidth.coerceAtLeast(0f), canvasHeight.coerceAtLeast(0f))
+        }
+        val scale = min(canvasWidth / srcWidth, canvasHeight / srcHeight)
+        val drawW = srcWidth * scale
+        val drawH = srcHeight * scale
+        return FitPlacement(
+            left = (canvasWidth - drawW) / 2f,
+            top = (canvasHeight - drawH) / 2f,
+            width = drawW,
+            height = drawH,
+        )
     }
 
     fun computePreviewTransform(

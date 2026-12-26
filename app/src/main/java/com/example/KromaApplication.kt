@@ -6,17 +6,57 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.example.app.KromaContainer
-import com.example.core.network.NetworkClientFactory
+import com.example.core.coroutines.runCatchingCancellable
+import com.example.data.local.toDomain
+import com.example.domain.model.AppSettings
+import com.example.platform.scheduling.RotationScheduler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class KromaApplication : Application(), ImageLoaderFactory {
 
     lateinit var container: KromaContainer
         private set
 
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         container = KromaContainer(this)
-        container.notificationHelper.ensureChannels()
+        ensureRotationSchedulesAndPrefetch()
+    }
+
+    private fun ensureRotationSchedulesAndPrefetch() {
+        appScope.launch {
+            runCatchingCancellable {
+                container.notificationHelper.ensureChannels()
+            }
+            runCatchingCancellable {
+                val schedules = container.database.playlistDao().getAllSchedules()
+                var hasActive = false
+                for (entity in schedules) {
+                    val schedule = entity.toDomain()
+                    if (schedule.enabled && !schedule.paused) {
+                        hasActive = true
+                        RotationScheduler.scheduleOrUpdate(
+                            context = this@KromaApplication,
+                            schedule = schedule,
+                            slotId = entity.id,
+                        )
+                    }
+                }
+                val settings = runCatchingCancellable {
+                    container.settingsRepository.settingsFlow.first()
+                }.getOrDefault(AppSettings())
+                RotationScheduler.schedulePrefetch(
+                    context = this@KromaApplication,
+                    enabled = hasActive && settings.rotationPrefetchWifiCharging,
+                )
+            }
+        }
     }
 
     /**
@@ -24,7 +64,7 @@ class KromaApplication : Application(), ImageLoaderFactory {
      */
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
-            .okHttpClient(container.mediaHttpClient)
+            .okHttpClient { container.mediaHttpClient }
             .allowHardware(true)
             .allowRgb565(true)
             .memoryCache {

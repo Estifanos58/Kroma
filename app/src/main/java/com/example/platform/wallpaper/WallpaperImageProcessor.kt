@@ -20,60 +20,58 @@ object WallpaperImageProcessor {
     fun renderExactCropBitmap(
         decoded: Bitmap,
         spec: WallpaperCropSpec,
-        maxDimension: Int = if (spec.isUncroppedOriginal) {
-            WallpaperCropMath.MAX_HIGH_RES_CAP
-        } else {
-            WallpaperCropMath.computeSafeMaxDimension(spec.targetWidthPx, spec.targetHeightPx)
-        },
+        maxDimension: Int = WallpaperCropMath.computeSafeMaxDimension(spec.targetWidthPx, spec.targetHeightPx),
     ): Result<Bitmap> {
         val safeSpec = spec.clamped()
         if (decoded.isRecycled || decoded.width <= 0 || decoded.height <= 0) {
             return Result.failure(IllegalArgumentException("Source bitmap is invalid or empty."))
         }
 
-        val cropped: Bitmap
-        val outW: Int
-        val outH: Int
-        if (safeSpec.isUncroppedOriginal) {
-            cropped = decoded
-            val dims = WallpaperCropMath.computeOriginalOutputDimensions(
-                srcWidth = decoded.width,
-                srcHeight = decoded.height,
+        val fitted: Bitmap = if (safeSpec.isUncroppedOriginal) {
+            val (outW, outH) = WallpaperCropMath.computeOutputDimensions(
+                targetWidthPx = safeSpec.targetWidthPx,
+                targetHeightPx = safeSpec.targetHeightPx,
                 maxDimension = maxDimension,
             )
-            outW = dims.first
-            outH = dims.second
+            try {
+                renderOriginalOnCanvas(
+                    decoded = decoded,
+                    canvasWidth = outW,
+                    canvasHeight = outH,
+                    borderMode = safeSpec.borderMode,
+                    borderColorHex = safeSpec.borderColorHex,
+                )
+            } catch (e: Throwable) {
+                return Result.failure(IllegalStateException("Original canvas rendering failed: ${e.message}", e))
+            }
         } else {
             val cropRect = WallpaperCropMath.computeSourceCropRect(
                 srcWidth = decoded.width,
                 srcHeight = decoded.height,
                 spec = safeSpec,
             )
-            cropped = try {
+            val cropped = try {
                 Bitmap.createBitmap(decoded, cropRect.left, cropRect.top, cropRect.width, cropRect.height)
             } catch (e: Throwable) {
                 return Result.failure(IllegalStateException("Crop failed: ${e.message}", e))
             }
-            val dims = WallpaperCropMath.computeOutputDimensions(
+            val (outW, outH) = WallpaperCropMath.computeOutputDimensions(
                 targetWidthPx = safeSpec.targetWidthPx,
                 targetHeightPx = safeSpec.targetHeightPx,
                 maxDimension = maxDimension,
             )
-            outW = dims.first
-            outH = dims.second
-        }
-
-        val fitted = if (cropped.width != outW || cropped.height != outH) {
-            try {
-                val scaled = Bitmap.createScaledBitmap(cropped, outW, outH, true)
-                if (scaled !== cropped && cropped !== decoded) cropped.recycle()
-                scaled
-            } catch (e: Throwable) {
-                if (cropped !== decoded) cropped.recycle()
-                return Result.failure(IllegalStateException("Scaling failed: ${e.message}", e))
+            if (cropped.width != outW || cropped.height != outH) {
+                try {
+                    val scaled = Bitmap.createScaledBitmap(cropped, outW, outH, true)
+                    if (scaled !== cropped && cropped !== decoded) cropped.recycle()
+                    scaled
+                } catch (e: Throwable) {
+                    if (cropped !== decoded) cropped.recycle()
+                    return Result.failure(IllegalStateException("Scaling failed: ${e.message}", e))
+                }
+            } else {
+                cropped
             }
-        } else {
-            cropped
         }
 
         if (!safeSpec.hasReadabilityEffects) {
@@ -91,6 +89,96 @@ object WallpaperImageProcessor {
             if (fitted !== decoded) fitted.recycle()
             Result.failure(IllegalStateException("Readability effect rendering failed: ${e.message}", e))
         }
+    }
+
+    private fun renderOriginalOnCanvas(
+        decoded: Bitmap,
+        canvasWidth: Int,
+        canvasHeight: Int,
+        borderMode: com.example.domain.policy.OriginalBorderMode,
+        borderColorHex: Long,
+    ): Bitmap {
+        val out = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(out)
+        val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG)
+
+        when (borderMode) {
+            com.example.domain.policy.OriginalBorderMode.BLACK -> {
+                out.eraseColor(android.graphics.Color.BLACK)
+            }
+            com.example.domain.policy.OriginalBorderMode.COLOR -> {
+                out.eraseColor((borderColorHex or 0xFF000000L).toInt())
+            }
+            com.example.domain.policy.OriginalBorderMode.BLUR -> {
+                // Build a compact cover-cropped background and blur it before scaling onto canvas
+                // so RAM stays low and the border blur looks smooth across any phone size.
+                val bgLongest = 256f
+                val bgScale = bgLongest / max(canvasWidth, canvasHeight).coerceAtLeast(1).toFloat()
+                val bgW = (canvasWidth * bgScale).toInt().coerceAtLeast(16)
+                val bgH = (canvasHeight * bgScale).toInt().coerceAtLeast(16)
+                val coverCrop = WallpaperCropMath.computeSourceCropRect(
+                    srcWidth = decoded.width,
+                    srcHeight = decoded.height,
+                    spec = WallpaperCropSpec(
+                        zoom = 1f,
+                        targetWidthPx = canvasWidth,
+                        targetHeightPx = canvasHeight,
+                        preserveOriginal = false,
+                    ),
+                )
+                val bgBase = Bitmap.createBitmap(bgW, bgH, Bitmap.Config.ARGB_8888)
+                val bgCanvas = android.graphics.Canvas(bgBase)
+                bgCanvas.drawBitmap(
+                    decoded,
+                    android.graphics.Rect(
+                        coverCrop.left,
+                        coverCrop.top,
+                        coverCrop.left + coverCrop.width,
+                        coverCrop.top + coverCrop.height,
+                    ),
+                    android.graphics.RectF(0f, 0f, bgW.toFloat(), bgH.toFloat()),
+                    paint,
+                )
+                val blurredBg = try {
+                    applySoftBlur(bgBase, blurAmount = 0.85f)
+                } catch (e: Throwable) {
+                    bgBase.recycle()
+                    throw e
+                }
+                if (blurredBg !== bgBase) bgBase.recycle()
+                try {
+                    canvas.drawBitmap(
+                        blurredBg,
+                        null,
+                        android.graphics.RectF(0f, 0f, canvasWidth.toFloat(), canvasHeight.toFloat()),
+                        paint,
+                    )
+                } finally {
+                    blurredBg.recycle()
+                }
+                val scrimAlpha = (WallpaperCropMath.ORIGINAL_BLUR_SCRIM_ALPHA * 255f).toInt().coerceIn(0, 255)
+                canvas.drawColor(android.graphics.Color.argb(scrimAlpha, 0, 0, 0))
+            }
+        }
+
+        val placement = WallpaperCropMath.computeFitPlacement(
+            srcWidth = decoded.width.toFloat(),
+            srcHeight = decoded.height.toFloat(),
+            canvasWidth = canvasWidth.toFloat(),
+            canvasHeight = canvasHeight.toFloat(),
+        )
+        canvas.drawBitmap(
+            decoded,
+            null,
+            android.graphics.RectF(
+                placement.left,
+                placement.top,
+                placement.left + placement.width,
+                placement.top + placement.height,
+            ),
+            paint,
+        )
+        return out
     }
 
     fun applyReadabilityEffects(

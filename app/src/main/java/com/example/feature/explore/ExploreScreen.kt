@@ -1,7 +1,7 @@
 package com.example.feature.explore
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,9 +43,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -79,7 +79,6 @@ import com.example.domain.policy.RotationLogic
 import com.example.ui.components.EmptyGalleryState
 import com.example.ui.components.IssueBanner
 import com.example.ui.components.KromaAmbientBackdrop
-import com.example.ui.components.KromaGlassIconButton
 import com.example.ui.components.LoadingSkeletonCard
 import com.example.ui.components.WallpaperGridCard
 
@@ -141,34 +140,30 @@ fun ExploreScreen(
 
     KromaAmbientBackdrop(modifier = modifier, enabled = showAmbientBackdrop) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Editorial Header & Pill Search Bar
+            // Minimal header & borderless search bar
             Column(
                 modifier = Modifier
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
             ) {
                 Text(
                     text = "Explore",
-                    style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onBackground,
                 )
-                Text(
-                    text = "Search free, attribution-ready photography & video",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     OutlinedTextField(
                         value = query.text,
                         onValueChange = { onQueryChange(query.copy(text = it, page = 1)) },
                         placeholder = {
                             Text(
-                                "Search title, creator, NASA…",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                "Search wallpapers…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f),
                             )
                         },
                         leadingIcon = {
@@ -176,6 +171,7 @@ fun ExploreScreen(
                                 Icons.Rounded.Search,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(19.dp),
                             )
                         },
                         trailingIcon = {
@@ -184,17 +180,21 @@ fun ExploreScreen(
                                     onQueryChange(query.copy(text = "", page = 1))
                                     onSearch()
                                 }) {
-                                    Icon(Icons.Rounded.Clear, contentDescription = "Clear search")
+                                    Icon(
+                                        Icons.Rounded.Clear,
+                                        contentDescription = "Clear search",
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
                             }
                         },
                         singleLine = true,
                         shape = RoundedCornerShape(999.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f),
-                            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-                            unfocusedBorderColor = Color.White.copy(alpha = 0.12f),
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f),
+                            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                            unfocusedBorderColor = Color.Transparent,
                         ),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { onSearch() }),
@@ -203,29 +203,33 @@ fun ExploreScreen(
                             .testTag("explore_search_input"),
                     )
                     Box(contentAlignment = Alignment.Center) {
-                        KromaGlassIconButton(
-                            icon = Icons.Rounded.Tune,
-                            contentDescription = "Filters and sorting",
-                            tint = MaterialTheme.colorScheme.primary,
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-                            circleSize = 44.dp,
+                        IconButton(
                             onClick = { showFilterSheet = true },
                             modifier = Modifier.testTag("explore_filter_button"),
-                        )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = "Filters and sorting",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
                         if (activeFilterCount > 0) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .offset(x = (-4).dp, y = 4.dp)
-                                    .size(9.dp)
+                                    .offset(x = (-8).dp, y = 8.dp)
+                                    .size(7.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.primary),
                             )
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(10.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
                     item(key = "filter_all", contentType = "filter_pill") {
                         KromaFilterPill("All", query.mediaType == null) {
                             onQueryChange(query.copy(mediaType = null, page = 1))
@@ -261,8 +265,11 @@ fun ExploreScreen(
                         contentType = { "color_chip" },
                     ) { bucket ->
                         val selected = query.dominantColor.equals(bucket.key, ignoreCase = true)
-                        FilterChip(
+                        MinimalColorFilterPill(
+                            label = bucket.label.substringBefore(" /"),
+                            swatchHex = bucket.swatchHex,
                             selected = selected,
+                            testTag = "explore_color_${bucket.key}",
                             onClick = {
                                 onQueryChange(
                                     query.copy(
@@ -272,22 +279,6 @@ fun ExploreScreen(
                                 )
                                 onSearch()
                             },
-                            leadingIcon = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(12.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(bucket.swatchHex)),
-                                )
-                            },
-                            label = { Text(bucket.label.substringBefore(" /")) },
-                            shape = RoundedCornerShape(999.dp),
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.86f),
-                                selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
-                                selectedLabelColor = MaterialTheme.colorScheme.primary,
-                            ),
-                            modifier = Modifier.testTag("explore_color_${bucket.key}"),
                         )
                     }
                 }
@@ -297,7 +288,7 @@ fun ExploreScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     issues.forEach { issue ->
@@ -312,10 +303,10 @@ fun ExploreScreen(
 
             LazyVerticalGrid(
                 state = gridState,
-                columns = GridCells.Adaptive(minSize = if (gridDensity == GridDensity.COMPACT) 115.dp else 160.dp),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                columns = GridCells.Adaptive(minSize = if (gridDensity == GridDensity.COMPACT) 112.dp else 148.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 112.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("explore_grid"),
@@ -361,15 +352,13 @@ fun ExploreScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                OutlinedButton(
+                                TextButton(
                                     onClick = if (failedNextPage) onRetryLoadMore else onLoadMore,
                                     enabled = !isLoading,
-                                    shape = RoundedCornerShape(999.dp),
-                                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f)),
                                     modifier = Modifier
-                                        .fillMaxWidth()
                                         .height(48.dp)
                                         .testTag("explore_load_more"),
                                 ) {
@@ -377,8 +366,10 @@ fun ExploreScreen(
                                         when {
                                             isLoading -> "Loading more…"
                                             failedNextPage -> "Retry loading more"
-                                            else -> "Load more results"
+                                            else -> "Load more"
                                         },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary,
                                     )
                                 }
                             }
@@ -539,21 +530,84 @@ private fun KromaFilterPill(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = { Text(label) },
-        shape = RoundedCornerShape(999.dp),
-        colors = FilterChipDefaults.filterChipColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.86f),
-            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
-            selectedLabelColor = MaterialTheme.colorScheme.primary,
-        ),
-        border = FilterChipDefaults.filterChipBorder(
-            enabled = true,
-            selected = selected,
-            borderColor = Color.White.copy(alpha = 0.12f),
-            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-        ),
-    )
+    Box(
+        modifier = Modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f)
+            },
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MinimalColorFilterPill(
+    label: String,
+    swatchHex: Long,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f)
+            },
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(Color(swatchHex)),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    softWrap = false,
+                )
+            }
+        }
+    }
 }

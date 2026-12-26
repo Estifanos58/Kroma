@@ -138,7 +138,15 @@ class WallpaperRotationWorker(
                         val savedFile = download.getOrNull() ?: return@RotationDependencies null
                         taggedCandidate.copy(localFilePath = savedFile.absolutePath)
                     },
-                    applyWallpaper = { file, target -> applyManager.applyStaticWallpaper(file, target) },
+                    applyWallpaper = { file, target ->
+                        val settings = runCatchingCancellable { settingsRepo.settingsFlow.first() }.getOrDefault(AppSettings())
+                        applyManager.applyStaticWallpaper(
+                            file = file,
+                            target = target,
+                            borderMode = settings.originalBorderMode,
+                            borderColorHex = settings.originalBorderColorHex,
+                        )
+                    },
                     recordAppliedHistory = { mediaId, target, timestamp ->
                         historyDao.removePrevious(mediaId, HistoryType.APPLIED.name)
                         historyDao.insert(
@@ -212,20 +220,30 @@ class ScheduleRestoreReceiver : BroadcastReceiver() {
             action == Intent.ACTION_MY_PACKAGE_REPLACED
         ) {
             val pending = goAsync()
+            val appContext = context.applicationContext
             Thread {
                 try {
-                    val db = KromaDatabase.getInstance(context.applicationContext)
+                    val db = KromaDatabase.getInstance(appContext)
                     runBlocking {
+                        var hasActiveSchedule = false
                         db.playlistDao().getAllSchedules().forEach { entity ->
                             val schedule = entity.toDomain()
                             if (schedule.enabled && !schedule.paused) {
+                                hasActiveSchedule = true
                                 RotationScheduler.scheduleOrUpdate(
-                                    context.applicationContext,
+                                    appContext,
                                     schedule,
                                     slotId = entity.id,
                                 )
                             }
                         }
+                        val settings = runCatchingCancellable {
+                            SettingsRepository(appContext).settingsFlow.first()
+                        }.getOrDefault(AppSettings())
+                        RotationScheduler.schedulePrefetch(
+                            appContext,
+                            enabled = hasActiveSchedule && settings.rotationPrefetchWifiCharging,
+                        )
                     }
                 } finally {
                     pending.finish()

@@ -176,15 +176,38 @@ class WallpaperCropMathTest {
     }
 
     @Test
-    fun originalPreset_preservesFullImageAspectAndResolutionWithoutUpscalingOrCropping() {
-        // 4K landscape on portrait phone keeps full 3840x2160 uncropped
-        assertEquals(3840 to 2160, CropPreset.ORIGINAL.targetDimensions(1080, 2400, 3840, 2160))
-        // Smaller image is never upscaled
-        assertEquals(1200 to 800, CropPreset.ORIGINAL.targetDimensions(1080, 2400, 1200, 800))
-        // Oversized 8K image downscales proportionally to MAX_HIGH_RES_CAP
-        val (cappedW, cappedH) = CropPreset.ORIGINAL.targetDimensions(1080, 2400, 8000, 4000)
+    fun originalPreset_usesScreenSizedCanvasWithCenteredFitPlacement() {
+        // ORIGINAL now renders onto a screen-sized canvas so Android's launcher never crops/zooms it
+        assertEquals(1080 to 2400, CropPreset.ORIGINAL.targetDimensions(1080, 2400, 3840, 2160))
+        assertEquals(1080 to 2400, CropPreset.ORIGINAL.targetDimensions(1080, 2400, 1200, 800))
+        // computeOriginalOutputDimensions helper still caps oversized images proportionally
+        val (cappedW, cappedH) = WallpaperCropMath.computeOriginalOutputDimensions(8000, 4000)
         assertEquals(WallpaperCropMath.MAX_HIGH_RES_CAP, cappedW)
         assertEquals(WallpaperCropMath.MAX_HIGH_RES_CAP / 2, cappedH)
+
+        // Shared FitPlacement math centers full landscape image inside portrait phone canvas
+        val placement = WallpaperCropMath.computeFitPlacement(
+            srcWidth = 4000f,
+            srcHeight = 2000f,
+            canvasWidth = 1000f,
+            canvasHeight = 2000f,
+        )
+        assertEquals(0f, placement.left, 0.5f)
+        assertEquals(750f, placement.top, 0.5f)
+        assertEquals(1000f, placement.width, 0.5f)
+        assertEquals(500f, placement.height, 0.5f)
+
+        // Portrait image inside wider canvas gets horizontal borders
+        val portraitInWide = WallpaperCropMath.computeFitPlacement(
+            srcWidth = 1000f,
+            srcHeight = 2000f,
+            canvasWidth = 1000f,
+            canvasHeight = 1000f,
+        )
+        assertEquals(250f, portraitInWide.left, 0.5f)
+        assertEquals(0f, portraitInWide.top, 0.5f)
+        assertEquals(500f, portraitInWide.width, 0.5f)
+        assertEquals(1000f, portraitInWide.height, 0.5f)
 
         val originalSpec = WallpaperCropSpec(
             zoom = 1f,

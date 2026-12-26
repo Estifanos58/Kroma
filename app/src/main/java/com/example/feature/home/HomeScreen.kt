@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Spa
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,7 +63,6 @@ import com.example.domain.policy.RotationLogic
 import com.example.ui.components.EmptyGalleryState
 import com.example.ui.components.IssueBanner
 import com.example.ui.components.KromaAmbientBackdrop
-import com.example.ui.components.KromaGlassIconButton
 import com.example.ui.components.KromaSectionHeader
 import com.example.ui.components.LoadingSkeletonCard
 import com.example.ui.components.WallpaperGridCard
@@ -81,8 +81,7 @@ private val quickModes = listOf(
 )
 
 private val QuickModePillShape = RoundedCornerShape(999.dp)
-private val QuickModePillBorder = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.12f))
-private val CollectionChipShape = RoundedCornerShape(16.dp)
+private val CollectionChipShape = RoundedCornerShape(999.dp)
 
 @Composable
 fun HomeScreen(
@@ -153,66 +152,75 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("home_feed_list"),
-            contentPadding = PaddingValues(bottom = 116.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
+            contentPadding = PaddingValues(bottom = 112.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            // Editorial Top Header
+            // Minimal editorial top header (keeps all theme colors & 48dp touch targets)
             item(key = "home_header", contentType = "header") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(start = 20.dp, end = 12.dp, top = 12.dp),
+                        .padding(start = 16.dp, end = 6.dp, top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HomeHeaderAccentDot(accentState = ambientAccentState)
                         Text(
                             text = "Kroma",
-                            style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onBackground,
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            HomeHeaderAccentDot(accentState = ambientAccentState)
-                            Text(
-                                text = "Openverse · Wikimedia · NASA",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        KromaGlassIconButton(
-                            icon = Icons.Rounded.Shuffle,
-                            contentDescription = "Random wallpaper",
+                        IconButton(
                             onClick = onRandomClick,
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
                             modifier = Modifier.testTag("home_random_button"),
-                        )
-                        KromaGlassIconButton(
-                            icon = Icons.Rounded.Groups,
-                            contentDescription = "Community",
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shuffle,
+                                contentDescription = "Random wallpaper",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        IconButton(
                             onClick = onCommunityClick,
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
                             modifier = Modifier.testTag("home_community_button"),
-                        )
-                        KromaGlassIconButton(
-                            icon = Icons.Rounded.AutoMode,
-                            contentDescription = "Auto-Rotation",
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Groups,
+                                contentDescription = "Community",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        IconButton(
                             onClick = onOpenAutoRotation,
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
                             modifier = Modifier.testTag("home_auto_rotation_button"),
-                        )
-                        KromaGlassIconButton(
-                            icon = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh feed",
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoMode,
+                                contentDescription = "Auto-Rotation",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        IconButton(
                             onClick = onRefresh,
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
                             modifier = Modifier.testTag("home_refresh_button"),
-                        )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh feed",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -223,46 +231,46 @@ fun HomeScreen(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
+                            .padding(horizontal = 12.dp)
                             .testTag("home_cached_banner"),
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
-                        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.CloudOff,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                             Text(
-                                text = "Showing saved wallpapers while live sources reconnect.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                text = "Showing saved wallpapers offline.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
                             )
                             TextButton(onClick = onRefresh) {
-                                Text("Retry", style = MaterialTheme.typography.labelLarge)
+                                Text("Retry", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
                 }
             }
 
-            // Per-source issues (never mark whole app offline for one failing provider)
+            // Per-source issues
             if (issues.isNotEmpty()) {
                 item(key = "home_provider_issues", contentType = "issues") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
+                            .padding(horizontal = 12.dp)
                             .testTag("home_provider_issues"),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         issues.forEach { issue ->
                             IssueBanner(
@@ -280,7 +288,7 @@ fun HomeScreen(
                                     onClick = onRefresh,
                                     modifier = Modifier.testTag("home_retry_all_button"),
                                 ) {
-                                    Text("Retry all sources", style = MaterialTheme.typography.labelLarge)
+                                    Text("Retry all sources", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
@@ -288,12 +296,12 @@ fun HomeScreen(
                 }
             }
 
-            // Editorial Hero Carousel
+            // Sleek Editorial Hero Carousel
             item(key = "home_hero_carousel", contentType = "hero") {
                 if (isLoading && heroSlides.isEmpty()) {
                     LoadingSkeletonCard(
-                        aspectRatio = 1.05f,
-                        modifier = Modifier.padding(horizontal = 16.dp),
+                        aspectRatio = 1.15f,
+                        modifier = Modifier.padding(horizontal = 12.dp),
                     )
                 } else if (heroSlides.isNotEmpty()) {
                     EditorialHeroCarousel(
@@ -305,40 +313,43 @@ fun HomeScreen(
                 }
             }
 
-            // Quick Mode Strip (exact WallpaperCategories IDs!)
+            // Minimal borderless Quick Mode Strip (48dp touch target, sleek 36dp visual pill)
             item(key = "home_quick_modes", contentType = "quick_modes") {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(quickModes, key = { it.categoryId }, contentType = { "quick_mode" }) { mode ->
                         val cat = WallpaperCategories.findById(mode.categoryId)
-                        Surface(
+                        Box(
                             modifier = Modifier
                                 .height(48.dp)
                                 .clip(QuickModePillShape)
                                 .clickable { if (cat != null) onCategoryClick(cat) }
                                 .testTag("quick_mode_${mode.categoryId}"),
-                            shape = QuickModePillShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
-                            border = QuickModePillBorder,
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            Surface(
+                                shape = QuickModePillShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
                             ) {
-                                Icon(
-                                    imageVector = mode.icon,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = mode.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = mode.icon,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
                             }
                         }
                     }
@@ -348,34 +359,34 @@ fun HomeScreen(
             // Curated Mood Shelves
             item(key = "home_mood_shelf_section", contentType = "shelf") {
                 KromaSectionHeader("Moods", "Atmospheres built for AMOLED screens")
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 MoodShelfRow(onMoodClick = onCategoryClick)
             }
 
             // Color Palette Discovery Shelf
             item(key = "home_color_shelf_section", contentType = "shelf") {
                 KromaSectionHeader("By Palette", "Browse wallpapers by visual tone")
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 ColorPaletteShelfRow(onColorClick = onColorClick)
             }
 
             // Featured row
             item(key = "home_featured_section", contentType = "shelf") {
                 KromaSectionHeader("Featured", "Curated across open sources")
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 if (isLoading && featured.isEmpty()) {
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(3, key = { "feat_skel_$it" }, contentType = { "skeleton" }) {
-                            LoadingSkeletonCard(Modifier.width(176.dp))
+                            LoadingSkeletonCard(Modifier.width(160.dp))
                         }
                     }
                 } else if (featured.isNotEmpty()) {
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(featured, key = { "feat_${it.id}" }, contentType = { "wallpaper_card" }) { wp ->
                             WallpaperGridCard(
@@ -385,7 +396,7 @@ fun HomeScreen(
                                 onToggleFavorite = { onToggleFavorite(wp) },
                                 thumbnailSizePx = 384,
                                 isAmoled = wp.id in amoledIds,
-                                modifier = Modifier.width(182.dp),
+                                modifier = Modifier.width(162.dp),
                             )
                         }
                     }
@@ -395,11 +406,11 @@ fun HomeScreen(
             // Space & Science (NASA Live)
             if (spaceFeed.isNotEmpty()) {
                 item(key = "home_space_section", contentType = "shelf") {
-                    KromaSectionHeader("NASA Space Archive", "Rights-checked Images & Video Library")
-                    Spacer(modifier = Modifier.height(12.dp))
+                    KromaSectionHeader("NASA Space Archive", "Images & Video Library")
+                    Spacer(modifier = Modifier.height(8.dp))
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(spaceFeed, key = { "nasa_${it.id}" }, contentType = { "space_card" }) { wp ->
                             WallpaperGridCard(
@@ -407,53 +418,55 @@ fun HomeScreen(
                                 isFavorite = wp.id in favoriteIds,
                                 onClick = { onWallpaperClick(wp) },
                                 onToggleFavorite = { onToggleFavorite(wp) },
-                                aspectRatio = 1.32f,
+                                aspectRatio = 1.38f,
                                 thumbnailSizePx = 480,
                                 isAmoled = wp.id in amoledIds,
-                                modifier = Modifier.width(256.dp),
+                                modifier = Modifier.width(236.dp),
                             )
                         }
                     }
                 }
             }
 
-            // All Collections Strip
+            // Minimal borderless Collections Strip
             item(key = "home_collections_strip", contentType = "categories") {
-                KromaSectionHeader("Collections", "Rights-verified curated themes")
-                Spacer(modifier = Modifier.height(10.dp))
+                KromaSectionHeader("Collections", "Curated open-source themes")
+                Spacer(modifier = Modifier.height(6.dp))
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(WallpaperCategories.all, key = { it.id }, contentType = { "category_chip" }) { cat ->
                         val accent = remember(cat.accentHex) { Color(cat.accentHex) }
-                        val chipBorder = remember(cat.accentHex) { BorderStroke(0.8.dp, accent.copy(alpha = 0.40f)) }
-                        Surface(
+                        Box(
                             modifier = Modifier
                                 .height(48.dp)
                                 .clip(CollectionChipShape)
                                 .clickable { onCategoryClick(cat) }
                                 .testTag("category_chip_${cat.id}"),
-                            shape = CollectionChipShape,
-                            color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-                            border = chipBorder,
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            Surface(
+                                shape = CollectionChipShape,
+                                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(accent),
-                                )
-                                Text(
-                                    text = cat.name,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(accent),
+                                    )
+                                    Text(
+                                        text = cat.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
                             }
                         }
                     }
@@ -477,8 +490,8 @@ fun HomeScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            .padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         pair.forEach { wp ->
                             WallpaperGridCard(

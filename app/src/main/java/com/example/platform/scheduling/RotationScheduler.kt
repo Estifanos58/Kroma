@@ -27,6 +27,7 @@ object RotationScheduler {
     const val UNIQUE_WORK_LOCK = "kroma_auto_rotation_lock"
     const val UNIQUE_ONE_TIME_NAME = "kroma_auto_rotation_now"
     const val TAG_ROTATION = "kroma_wallpaper_rotation"
+    const val MAX_POLL_INTERVAL_MINUTES = 60L
 
     private const val SLOT_HOME_PREFIX = "slot_home_"
     private const val SLOT_LOCK_PREFIX = "slot_lock_"
@@ -57,6 +58,9 @@ object RotationScheduler {
         return if (base.startsWith("col_")) base.removePrefix("col_") else null
     }
 
+    fun pollIntervalMinutes(intervalMinutes: Long): Long =
+        intervalMinutes.coerceIn(15L, MAX_POLL_INTERVAL_MINUTES)
+
     internal fun computeInitialDelayMs(
         schedule: RotationSchedule,
         nowMs: Long = System.currentTimeMillis(),
@@ -80,7 +84,8 @@ object RotationScheduler {
             .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
             .build()
 
-        val intervalMinutes = schedule.interval.minutes.coerceAtLeast(15L)
+        // Poll at most hourly; RotationExecutor checks nextApproximateRunAt so longer intervals only change when due.
+        val intervalMinutes = pollIntervalMinutes(schedule.interval.minutes)
         val initialDelayMs = computeInitialDelayMs(schedule, nowMs)
         val slotTag = if (slotId == SLOT_LOCK) "slot_lock" else "slot_home"
         val builder = PeriodicWorkRequestBuilder<WallpaperRotationWorker>(
@@ -116,7 +121,7 @@ object RotationScheduler {
         val request = buildPeriodicRequest(schedule, slotId = slotId, nowMs = nowMs)
         wm.enqueueUniquePeriodicWork(
             workName,
-            ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE,
+            ExistingPeriodicWorkPolicy.UPDATE,
             request,
         )
     }
